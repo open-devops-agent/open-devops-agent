@@ -35,7 +35,7 @@ We are committed to providing a welcoming and inspiring community for all. Pleas
 
 ### Prerequisites
 
-- Python 3.9 or higher
+- Python 3.10 or higher
 - Git
 - Basic understanding of DevOps concepts
 - Familiarity with async Python and FastAPI (for API contributions)

@@ -37,7 +37,7 @@ Install the agent before connecting monitoring or enabling automated fixes.
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| Python | 3.9+ | Required |
+| Python | 3.10+ | Required |
 | pip + venv | Latest | Required |
 | Git | Any recent | Required for source install |
 | kubectl | Latest | Required for Kubernetes fixes |
@@ -46,7 +46,7 @@ Install the agent before connecting monitoring or enabling automated fixes.
 
 ```bash
 # Verify prerequisites
-python --version    # Should be 3.9+
+python --version    # Should be 3.10+
 pip --version
 git --version
 kubectl version --client   # Optional, for K8s
@@ -276,7 +276,7 @@ If health check passes and the webhook returns `status: queued`, the agent is in
 
 ### Install Checklist
 
-- [ ] Python 3.9+ installed
+- [ ] Python 3.10+ installed
 - [ ] Repository cloned
 - [ ] Virtual environment created and activated
 - [ ] `pip install -r requirements.txt` completed
