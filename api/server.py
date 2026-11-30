@@ -367,18 +367,54 @@ async def lifespan(app: FastAPI):
         log.info("DevOps AI Agent shutting down")
 
 
-def _app_version() -> str:
-    try:
-        return version("devops-ai-agent")
-    except PackageNotFoundError:
-        # Running directly from source (also how the Docker image starts).
-        try:
-            import tomllib
-        except ModuleNotFoundError:  # Python 3.10
-            import tomli as tomllib
+_PACKAGE_NAME = "devops-ai-agent"
+_UNKNOWN_VERSION = "0.0.0+unknown"
 
-        with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as source:
-            return tomllib.load(source)["project"]["version"]
+
+def _source_version(pyproject: Path) -> Optional[str]:
+    """The version in a source checkout's pyproject.toml, or None if it is not ours.
+
+    Read with a small parser instead of tomllib so Python 3.10 needs no extra dependency.
+    """
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    section = ""
+    name = version_value = None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("["):
+            section = line
+            continue
+        if section != "[project]":
+            continue
+        match = re.match(r'^(name|version)\s*=\s*["\']([^"\']+)["\']$', line)
+        if match:
+            if match.group(1) == "name":
+                name = match.group(2)
+            else:
+                version_value = match.group(2)
+    return version_value if name == _PACKAGE_NAME else None
+
+
+def _app_version() -> str:
+    """The release this process runs (#199).
+
+    A source checkout (and the Docker image, which runs from source) reads pyproject.toml first,
+    so a stale pip-installed copy cannot report the wrong version. An installed wheel falls back
+    to package metadata. Never raises: a version lookup must not stop the API from starting.
+    """
+    try:
+        found = _source_version(Path(__file__).resolve().parents[1] / "pyproject.toml")
+        if found:
+            return found
+        return version(_PACKAGE_NAME)
+    except PackageNotFoundError:
+        return _UNKNOWN_VERSION
+    except Exception as exc:  # noqa: BLE001 - startup must not fail over a version string
+        log.warning("Could not determine the app version", error=str(exc))
+        return _UNKNOWN_VERSION
 
 
 app = FastAPI(
