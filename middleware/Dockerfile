@@ -9,7 +9,11 @@ RUN useradd -m -u 1000 appuser
 
 # Locked, hash-verified install (#121); regenerate with scripts/lock.sh.
 COPY requirements.lock .
-RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock
+# pip is removed once the install is done: nothing needs it at runtime, and the
+# packages it vendors (listed in its SBOM) would otherwise ship in the image.
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock \
+    && python -m pip uninstall -y pip setuptools wheel \
+    && rm -rf /usr/local/lib/python3*/ensurepip
 
 COPY app.py .
 

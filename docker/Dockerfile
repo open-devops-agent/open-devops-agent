@@ -42,6 +42,12 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
+# The app never runs pip: its packages are copied in from the deps stage. Remove the
+# base image's pip (and ensurepip's bundled wheel) so the packages pip vendors, which
+# Trivy reads from pip's SBOM, are not shipped in the runtime image.
+RUN python -m pip uninstall -y pip setuptools wheel \
+    && rm -rf /usr/local/lib/python3*/ensurepip
+
 # Copy kubectl
 COPY --from=deps /usr/local/bin/kubectl /usr/local/bin/kubectl
 

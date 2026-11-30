@@ -561,7 +561,13 @@ jobs:
       - name: Test Docker Images
         run: |
           docker run --rm devops-ai-agent:test python --version
-          docker run --rm devops-ai-agent:test pip list | grep anthropic
+          docker run --rm devops-ai-agent:test python -c "import anthropic, fastapi, uvicorn"
+          # pip is removed from both runtime images on purpose
+          for image in devops-ai-agent:test devops-agent-middleware:test; do
+            if docker run --rm "$image" python -m pip --version; then
+              echo "::error::pip should not be present in $image"; exit 1
+            fi
+          done
           docker run --rm devops-ai-agent:test kubectl version --client
           docker run --rm devops-agent-middleware:test python -c "import app"
 
