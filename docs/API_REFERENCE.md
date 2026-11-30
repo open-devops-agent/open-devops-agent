@@ -153,13 +153,15 @@ Liveness and readiness probe. It needs no token, so it reveals nothing about con
 ### `GET /status`
 
 Runtime status for operators. Needs a viewer, approver or admin token for the org (`org_id` query
-parameter, default `ORG_ID`), the same as `/audit`.
+parameter, default `ORG_ID`), the same as `/audit`. `version` is the running release, the same as
+the version in the OpenAPI schema.
 
 **Response 200:**
 
 ```json
 {
   "status": "ok",
+  "version": "1.5.0",
   "auto_apply": "false",
   "emergency_stop": false,
   "storage_provider": "memory",

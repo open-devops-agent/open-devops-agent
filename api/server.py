@@ -15,6 +15,8 @@ import re
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from uuid import uuid4
 from typing import Any, Dict, List, Optional, Union
 
@@ -365,10 +367,60 @@ async def lifespan(app: FastAPI):
         log.info("DevOps AI Agent shutting down")
 
 
+_PACKAGE_NAME = "devops-ai-agent"
+_UNKNOWN_VERSION = "0.0.0+unknown"
+
+
+def _source_version(pyproject: Path) -> Optional[str]:
+    """The version in a source checkout's pyproject.toml, or None if it is not ours.
+
+    Read with a small parser instead of tomllib so Python 3.10 needs no extra dependency.
+    """
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    section = ""
+    name = version_value = None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("["):
+            section = line
+            continue
+        if section != "[project]":
+            continue
+        match = re.match(r'^(name|version)\s*=\s*["\']([^"\']+)["\']$', line)
+        if match:
+            if match.group(1) == "name":
+                name = match.group(2)
+            else:
+                version_value = match.group(2)
+    return version_value if name == _PACKAGE_NAME else None
+
+
+def _app_version() -> str:
+    """The release this process runs (#199).
+
+    A source checkout (and the Docker image, which runs from source) reads pyproject.toml first,
+    so a stale pip-installed copy cannot report the wrong version. An installed wheel falls back
+    to package metadata. Never raises: a version lookup must not stop the API from starting.
+    """
+    try:
+        found = _source_version(Path(__file__).resolve().parents[1] / "pyproject.toml")
+        if found:
+            return found
+        return version(_PACKAGE_NAME)
+    except PackageNotFoundError:
+        return _UNKNOWN_VERSION
+    except Exception as exc:  # noqa: BLE001 - startup must not fail over a version string
+        log.warning("Could not determine the app version", error=str(exc))
+        return _UNKNOWN_VERSION
+
+
 app = FastAPI(
     title="DevOps AI Agent",
     description="Autonomous incident diagnosis and remediation powered by Claude",
-    version="1.1.0",
+    version=_app_version(),
     lifespan=lifespan,
 )
 
@@ -525,6 +577,7 @@ async def status(org_id: Optional[str] = None, authorization: Optional[str] = He
     require_org_access(org, authorization, min_role="viewer")
     return {
         "status": "ok",
+        "version": app.version,
         "auto_apply": os.getenv("AUTO_APPLY", "false"),
         "emergency_stop": is_emergency_stop_active(),
         "storage_provider": os.getenv("STORAGE_PROVIDER", "memory"),
