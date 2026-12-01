@@ -133,6 +133,7 @@ Every request:
    before anything changes. Secret values are redacted.
 3. **Sends a Slack approval** showing the exact change and its reverse, through the approver allowlist
    (`SLACK_APPROVER_IDS`), and records who approved. This happens whatever `AUTO_APPLY` says.
+   The button stays usable for `CONTAINMENT_APPROVAL_TTL_SECONDS` (unset = `APPROVAL_TTL_SECONDS`).
 4. **Records** the action with its reverse command (`containment-<action>.json`).
 
 `dry_run=true` returns the exact change without saving evidence or asking for approval.

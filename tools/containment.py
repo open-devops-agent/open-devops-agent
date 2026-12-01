@@ -30,7 +30,7 @@ from uuid import uuid4
 
 import structlog
 
-from services.approval_store import CommandApprovalStore
+from services.approval_store import CommandApprovalStore, containment_approval_ttl
 from services.org_context import current_org_id
 from tools.safety import emergency_stop_block, is_emergency_stop_active
 
@@ -167,7 +167,9 @@ class ContainmentTools:
 
         proposal["evidence"] = await self._evidence(incident_id, action_id, evidence_commands)
         try:
-            reference = CommandApprovalStore().retain(change)
+            reference = CommandApprovalStore().retain(
+                change, ttl_seconds=containment_approval_ttl()
+            )
         except (RuntimeError, ValueError) as exc:
             return {"success": False, "blocked": True, "error": f"Could not request approval: {exc}", **proposal}
         encoded = base64.b64encode(reference.encode()).decode()
