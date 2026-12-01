@@ -1,0 +1,31 @@
+# Changes to these paths need a review from a code owner before they can merge
+# into main (enforced by the main branch ruleset). They decide what runs in CI,
+# what ships in the images and package, and what the agent is allowed to execute.
+
+# Default: every file
+*                               @OkiriGabriel
+
+# CI, automation and repository policy
+/.github/                       @OkiriGabriel
+/.gitleaks.toml                 @OkiriGabriel
+/.trivyignore.yaml              @OkiriGabriel
+
+# Build, packaging and dependencies
+/pyproject.toml                 @OkiriGabriel
+/requirements*.txt              @OkiriGabriel
+/requirements*.lock             @OkiriGabriel
+/middleware/requirements*       @OkiriGabriel
+/docker/                        @OkiriGabriel
+/middleware/Dockerfile          @OkiriGabriel
+/scripts/                       @OkiriGabriel
+
+# Execution, safety and authentication boundaries
+/tools/executor.py              @OkiriGabriel
+/tools/safety.py                @OkiriGabriel
+/tools/ssh_utils.py             @OkiriGabriel
+/tools/containment.py           @OkiriGabriel
+/api/api_auth.py                @OkiriGabriel
+/api/webhook_auth.py            @OkiriGabriel
+/services/approval_store.py     @OkiriGabriel
+/services/org_config.py         @OkiriGabriel
+/services/pii_scrubber.py       @OkiriGabriel
