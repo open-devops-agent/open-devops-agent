@@ -86,13 +86,13 @@ def test_encoded_blob_blocks(repo):
 
 
 def test_trojan_source_blocks(repo):
-    _write(repo, "app.py", "access = 'user' # ‮ ⁦admin⁩\n")
+    _write(repo, "app.py", "access = 'user' # \u202e \u2066admin\u2069\n")
     code, out = _run(repo)
     assert code == 1 and "invisible-unicode" in out
 
 
 def test_zero_width_character_blocks(repo):
-    _write(repo, "app.py", "is_admin​ = True\n")
+    _write(repo, "app.py", "is_admin\u200b = True\n")
     code, out = _run(repo)
     assert code == 1 and "invisible-unicode" in out
 

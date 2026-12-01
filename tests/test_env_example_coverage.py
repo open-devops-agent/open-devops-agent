@@ -50,6 +50,10 @@ UNDOCUMENTED_BY_DESIGN = {
     # needs live credentials. It is not an application setting, and documenting
     # it in `.env.example` would invite operators to enable it in production.
     "TESTING": "CI-only test-harness flag, never a production setting",
+    # Set by GitHub Actions for scripts/pr_guard.py (the PR's base branch and the
+    # job summary file). The agent never reads them.
+    "GITHUB_BASE_REF": "set by GitHub Actions for the PR Guard script, not an agent setting",
+    "GITHUB_STEP_SUMMARY": "set by GitHub Actions for the PR Guard script, not an agent setting",
 }
 
 # A name counts as documented when `.env.example` carries a `NAME=` line for it.

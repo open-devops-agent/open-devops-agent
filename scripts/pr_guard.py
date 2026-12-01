@@ -89,7 +89,7 @@ BLOCKING_LINE_RULES: List[Tuple[str, "re.Pattern[str]", str, bool]] = [
      "download executed by PowerShell", True),
 ]
 ENCODED_BLOB = re.compile(r"[A-Za-z0-9+/]{400,}={0,2}")
-INVISIBLE_UNICODE = re.compile("[‪-‮⁦-⁩​-‍⁠﻿]")
+INVISIBLE_UNICODE = re.compile("[\u202a-\u202e\u2066-\u2069\u200b-\u200d\u2060\ufeff]")
 WORKFLOW_TRIGGERS = re.compile(r"^\s*(pull_request_target|workflow_run)\s*:")
 WORKFLOW_INJECTION = re.compile(
     r"\$\{\{\s*(github\.event\.(pull_request|issue|comment|review|review_comment|head_commit|commits|discussion)"
