@@ -8,6 +8,7 @@ firewall). The OS is detected on the target, not on the machine running the agen
 """
 import asyncio
 import base64
+import os
 from typing import Dict, List, Optional, Tuple
 
 import structlog
@@ -24,6 +25,19 @@ def _powershell(script: str) -> str:
     """A PowerShell command that survives SSH and cmd.exe quoting unchanged."""
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     return f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}"
+
+
+def _command_timeout() -> float:
+    """Seconds one check may take before it is recorded as a timeout.
+
+    Fifteen is right for a healthy host. A host that is already swapping answers
+    slower than that, and it is exactly the host the agent was called for, so the
+    budget has to be raisable without editing the collector.
+    """
+    try:
+        return float(os.getenv("SERVER_COLLECT_TIMEOUT_SEC", "15"))
+    except ValueError:
+        return 15.0
 
 
 class ServerCollector:
@@ -139,7 +153,9 @@ class ServerCollector:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=_command_timeout()
+            )
             return stdout.decode(errors="replace").strip() or stderr.decode(errors="replace").strip()
         except asyncio.TimeoutError:
             return f"timeout running: {cmd}"
