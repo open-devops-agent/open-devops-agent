@@ -40,10 +40,10 @@ PYTHON_VERSION=$(python --version 2>&1 | awk '{print $2}')
 MAJOR=$(echo $PYTHON_VERSION | cut -d. -f1)
 MINOR=$(echo $PYTHON_VERSION | cut -d. -f2)
 
-if [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 9 ]; then
-    check "Python $PYTHON_VERSION (requires 3.9+)"
+if [ "$MAJOR" -gt 3 ] || { [ "$MAJOR" -eq 3 ] && [ "$MINOR" -ge 10 ]; }; then
+    check "Python $PYTHON_VERSION (requires 3.10+)"
 else
-    echo -e "${RED}✗${NC} Python version $PYTHON_VERSION is too old (requires 3.9+)"
+    echo -e "${RED}✗${NC} Python version $PYTHON_VERSION is too old (requires 3.10+)"
     ((ERRORS++))
 fi
 

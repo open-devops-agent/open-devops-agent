@@ -276,7 +276,7 @@ rules:
 **Dockerfile Best Practices**:
 ```dockerfile
 # Good Dockerfile (passes agent checks)
-FROM python:3.9-slim as base
+FROM python:3.12-slim as base
 
 # Create non-root user
 RUN useradd -m -u 1000 appuser
