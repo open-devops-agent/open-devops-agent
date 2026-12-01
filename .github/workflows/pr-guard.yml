@@ -1,0 +1,25 @@
+name: PR Guard
+
+# Blocks pull requests that add binaries, obfuscated execution, pipe-to-shell
+# downloads, invisible Unicode or privileged workflow triggers. See
+# scripts/pr_guard.py. Runs with a read-only token and no secrets.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: PR Guard (supply chain)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan what this pull request adds
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/pr_guard.py --base "origin/$BASE_REF"
