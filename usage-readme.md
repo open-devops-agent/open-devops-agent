@@ -224,13 +224,15 @@ source venv/bin/activate   # if not already active
 devops-agent serve
 
 # Or with uvicorn directly
-uvicorn api.server:app --host 0.0.0.0 --port 8000 --workers 2
+uvicorn api.server:app --host 0.0.0.0 --port 8000 --workers 1
+# More workers only with shared storage (STORAGE_PROVIDER=s3|gcs|azure|minio);
+# on in-memory storage a second worker refuses to start.
 ```
 
 **Background process (Linux/RHEL):**
 
 ```bash
-nohup uvicorn api.server:app --host 0.0.0.0 --port 8000 --workers 2 \
+nohup uvicorn api.server:app --host 0.0.0.0 --port 8000 --workers 1 \
   > logs/agent.log 2>&1 &
 ```
 

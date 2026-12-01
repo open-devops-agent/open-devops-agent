@@ -107,7 +107,10 @@ Open a new terminal and test the health endpoint:
 curl http://localhost:8000/health
 
 # Expected response:
-# {"status":"ok","auto_apply":"false","storage_provider":"memory","org_id":"acme-corp","queue_worker":true}
+# {"status":"ok"}
+
+# Runtime status (version, queue worker, emergency stop) needs a viewer token
+curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/status
 ```
 
 Upload an org runbook (loaded into agent context during incidents):
@@ -392,9 +395,6 @@ JENKINS_API_TOKEN=token
 
 # Cloud Providers
 # See .env.example for full list
-
-# Logging
-LOG_LEVEL=INFO             # DEBUG, INFO, WARNING, ERROR
 
 # Notifications
 PAGERDUTY_TOKEN=xyz        # Optional PagerDuty integration

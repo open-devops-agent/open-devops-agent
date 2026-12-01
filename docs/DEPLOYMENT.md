@@ -124,8 +124,13 @@ curl http://localhost:8000/health
 
 ### Scaling
 
+Scale past one replica only with shared storage (`STORAGE_PROVIDER=s3|gcs|azure|minio`). With the
+default in-memory storage every pod keeps its own queue and approvals, so incidents and Slack
+approvals that land on another pod are lost. See
+[CENTRALIZED_DEPLOYMENT.md](CENTRALIZED_DEPLOYMENT.md) ("HA: multiple replicas + shared storage").
+
 ```bash
-# Scale replicas
+# Scale replicas (shared storage only)
 kubectl scale deployment devops-agent --replicas=3 -n devops-agent
 
 # Horizontal Pod Autoscaler (optional)

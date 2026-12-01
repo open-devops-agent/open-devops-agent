@@ -170,8 +170,8 @@ EMAIL_SMTP_HOST=smtp.company.com
 EMAIL_SMTP_PORT=587
 EMAIL_FROM=devops-agent@company.com
 EMAIL_TO=sre-team@company.com
-EMAIL_USERNAME=agent
-EMAIL_PASSWORD=secret
+EMAIL_SMTP_USER=agent
+EMAIL_SMTP_PASSWORD=secret
 ```
 
 **File:** `tools/email_notifier.py`
@@ -268,14 +268,18 @@ Content-Type: application/json
 ### Health Check
 
 ```bash
-GET /health
+GET /health          # liveness, no token
+{"status": "ok"}
 
-Response:
+GET /status          # viewer token
 {
-  "status": "healthy",
-  "version": "1.0.0",
-  "collectors": ["k8s", "aws", "gcp", "azure"],
-  "uptime": "5 days"
+  "status": "ok",
+  "version": "1.5.0",
+  "auto_apply": "false",
+  "emergency_stop": false,
+  "storage_provider": "memory",
+  "org_id": "acme-corp",
+  "queue_worker": true
 }
 ```
 
@@ -316,8 +320,7 @@ Content-Type: application/json
 
 **Core:**
 - `ANTHROPIC_API_KEY` - Claude API key (required)
-- `LOG_LEVEL` - Logging level (default: INFO)
-- `DRY_RUN` - Test mode (default: false)
+- `AUTO_APPLY` - Apply safe fixes without approval (default: false)
 
 **Email:**
 - `EMAIL_ENABLED` - Enable email notifications
