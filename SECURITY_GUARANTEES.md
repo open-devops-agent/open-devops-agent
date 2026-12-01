@@ -61,12 +61,9 @@ Org config, docs and audit routes check a bearer token against `API_ADMIN_TOKEN`
 
 Org credentials are stored at `{org_id}/config/credentials.json`. With `ENCRYPT_CREDENTIALS=true` and `CREDENTIALS_MASTER_KEY`, the blob is Fernet-encrypted before write; otherwise plaintext JSON (migration: plaintext reads still work).
 
-```bash
-# TLS for all connections
-ENABLE_TLS=true
-TLS_CERT=/path/to/cert.pem
-TLS_KEY=/path/to/key.pem
-```
+The agent itself serves plain HTTP; there is no TLS setting. Terminate TLS in front of it
+(ingress, load balancer or reverse proxy), or start uvicorn directly with
+`--ssl-certfile` / `--ssl-keyfile`.
 
 **Layer 4: Network Isolation**
 ```
@@ -393,11 +390,14 @@ The agent saves the verification result and attempts a Slack notification when `
 
 **1. Security Configuration:**
 ```bash
-# Enable all security features
+# Security scanner (the audit log is always on)
 ENABLE_SECURITY_SCANNING=true
 ENABLE_COMPLIANCE_CHECKS=true
-ENABLE_AUDIT_LOGGING=true
-ENABLE_EMAIL_ALERTS=true
+
+# Email alerts for blocked commands and escalations
+EMAIL_ENABLED=true
+EMAIL_SMTP_HOST=smtp.company.com
+EMAIL_TO=sre-team@company.com
 
 # Set up authentication
 WEBHOOK_SECRET=<strong-secret>
@@ -405,9 +405,12 @@ SLACK_SIGNING_SECRET=<slack-signing-secret>
 API_ADMIN_TOKEN=<strong-random-token>
 API_ORG_TOKENS=acme-corp=<token-a>
 
-# Configure encryption
-TLS_ENABLED=true
+# Encrypt stored org credentials
+ENCRYPT_CREDENTIALS=true
+CREDENTIALS_MASTER_KEY=<fernet-key>
 ```
+
+TLS is terminated in front of the agent (see Layer 3).
 
 Webhook and Slack authentication use these separate secrets; the management API uses `API_ADMIN_TOKEN` / `API_ORG_TOKENS` (setting `API_KEY` does nothing) ([webhook gate](api/server.py#L264), [Slack verification](api/webhook_auth.py#L97), [API application](api/server.py#L250)).
 
@@ -450,15 +453,17 @@ rules:
 
 **4. Monitoring Setup:**
 ```bash
-# Enable monitoring
-ENABLE_PROMETHEUS_METRICS=true
-ENABLE_SIEM_INTEGRATION=true
-ENABLE_SECURITY_ALERTS=true
+# Prometheus metrics are always served at /metrics; protect them with a token
+METRICS_TOKEN=<strong-random-token>
 
 # Alert destinations
-SECURITY_EMAIL=security@company.com
-SIEM_ENDPOINT=https://siem.company.com
+SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
+EMAIL_ENABLED=true
+EMAIL_TO=security@company.com
 ```
+
+There is no built-in SIEM integration; forward the agent's structured JSON logs and the
+`/audit` log to your SIEM.
 
 ---
 
@@ -494,7 +499,7 @@ These findings do not establish SOC 2 Type II, ISO 27001, CIS, NIST CSF, GDPR, P
 export AGENT_EMERGENCY_STOP=true
 ```
 
-The safety helper reads `AGENT_EMERGENCY_STOP` from the agent process environment ([flag reader](tools/safety.py#L63)). When active, the agent blocks tool names listed in `MUTATING_AGENT_TOOLS` before dispatch ([tool gate](tools/safety.py#L95), [agent dispatch](agent/core.py#L1427)). `GET /health` reports the current flag as `emergency_stop` ([health handler](api/server.py#L275)).
+The safety helper reads `AGENT_EMERGENCY_STOP` from the agent process environment ([flag reader](tools/safety.py#L63)). When active, the agent blocks tool names listed in `MUTATING_AGENT_TOOLS` before dispatch ([tool gate](tools/safety.py#L95), [agent dispatch](agent/core.py#L1427)). `GET /status` (viewer token) reports the current flag as `emergency_stop` ([status handler](api/server.py)).
 
 **3. Investigation:**
 ```bash
@@ -633,7 +638,7 @@ jq '.timestamp > "2026-06-12T12:00:00Z"' audit.log
 - Review: `docs/DEVSECOPS_GUIDE.md`
 
 **Security Incident?**
-- Emergency stop: set `AGENT_EMERGENCY_STOP=true` in the environment used to start the agent service ([flag reader](tools/safety.py#L63)); check `emergency_stop` in `GET /health` ([health handler](api/server.py#L275)).
+- Emergency stop: set `AGENT_EMERGENCY_STOP=true` in the environment used to start the agent service ([flag reader](tools/safety.py#L63)); check `emergency_stop` in `GET /status` (viewer token) ([status handler](api/server.py)).
 - Email: security@company.com
 - Review audit logs immediately
 

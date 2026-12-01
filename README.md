@@ -628,7 +628,8 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://localhost:8000/audit?org_id=a
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| `GET` | `/health` | Agent & queue worker status |
+| `GET` | `/health` | Liveness probe (`{"status": "ok"}`, no token) |
+| `GET` | `/status` | Version, queue worker, emergency stop (viewer token) |
 | `GET` | `/audit?org_id=` | Org-scoped incident audit log |
 | `PUT` | `/orgs/{org}/config` | Store org-owned API keys (BYOK) |
 | `PATCH` | `/orgs/{org}/config` | Rotate individual keys ([rotation guide](https://github.com/open-devops-agent/open-devops-agent/blob/main/docs/CREDENTIAL_ROTATION.md)) |
@@ -802,7 +803,8 @@ See [docs/API_TESTING.md](https://github.com/open-devops-agent/open-devops-agent
 ### Health Check
 
 ```bash
-curl http://localhost:8000/health
+curl http://localhost:8000/health                       # {"status": "ok"}
+curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/status   # runtime status
 ```
 
 ### Audit Log

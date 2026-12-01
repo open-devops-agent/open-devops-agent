@@ -342,10 +342,9 @@ Reference:
 ```bash
 # Configure security
 ENABLE_SECURITY_SCANNING=true
-ENABLE_AUDIT_LOGGING=true
-ENABLE_EMAIL_ALERTS=true
-API_KEY=<strong-random-key>
-TLS_ENABLED=true
+EMAIL_ENABLED=true
+API_ADMIN_TOKEN=<strong-random-token>
+# Terminate TLS at the ingress / load balancer
 
 # Deploy in private network
 # Use VPN/bastion access

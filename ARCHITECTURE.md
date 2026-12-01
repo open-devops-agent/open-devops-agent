@@ -46,7 +46,8 @@ The queue and worker are part of the API service. Platform calls originate from 
 - `POST /webhook/gitlab` - GitLab CI webhooks
 - `POST /webhook/alertmanager` - Prometheus alerts
 - `POST /webhook/manual` - Manual incident triggers
-- `GET /health` - Health check
+- `GET /health` - Liveness probe (no token, reveals nothing)
+- `GET /status` - Runtime status: version, queue worker, emergency stop (viewer token)
 - `GET /audit` - Audit log retrieval
 
 ### 2. Agent Orchestrator (agent/core.py)
