@@ -1,11 +1,15 @@
 """
 SSH command helpers — strict host key checking by default.
 """
+import functools
+import logging
 import os
 import shlex
 import stat
 import tempfile
 from typing import List
+
+log = logging.getLogger(__name__)
 
 
 def _strict_host_key_checking() -> bool:
@@ -30,6 +34,48 @@ def _multiplexing_enabled(platform_name: str | None = None) -> bool:
     return (os.name if platform_name is None else platform_name) != "nt"
 
 
+@functools.lru_cache(maxsize=1)
+def _default_control_directory() -> str:
+    """A socket directory no other local user can guess or get to first.
+
+    `tempfile.mkdtemp` picks a random name and creates the directory atomically
+    with mode 0700. A name built from the pid — `devops-agent-ssh-8123` — is
+    guessable, and on a multi-user host another user can create it first: with
+    0777 our `makedirs(exist_ok=True)` accepts it and the `chmod` then fails,
+    and with 0700 they own the directory and can place a socket at the `%C`
+    path, which `ControlMaster=auto` connects to as if it were our master.
+    One directory per process is enough: `%C` still keeps one socket per target.
+    """
+    return tempfile.mkdtemp(prefix="devops-agent-ssh-")
+
+
+def _configured_control_directory(directory: str) -> str:
+    """Return `directory` once it is proven to be a private directory we own.
+
+    `lstat` rather than `stat`, so a symlink is rejected instead of followed:
+    whoever controls the target could repoint it after the check. A directory
+    owned by another user is rejected for the same reason as a guessable name —
+    the sockets inside it are theirs to answer for. Anything left is narrowed to
+    0700, because `mkdir` applies its mode only when it creates the directory.
+    """
+    try:
+        info = os.lstat(directory)
+    except FileNotFoundError:
+        # One level, so `mkdir` and not `makedirs`: what exists afterwards is
+        # checked below either way, and `mkdir` is the narrower thing to do.
+        os.mkdir(directory, 0o700)
+        info = os.lstat(directory)
+
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(f"{directory} is not a directory")
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None and info.st_uid != getuid():
+        raise PermissionError(f"{directory} is owned by another user")
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        os.chmod(directory, 0o700)
+    return directory
+
+
 def _control_path() -> str:
     """Control socket path, inside a directory only this process can open.
 
@@ -37,17 +83,10 @@ def _control_path() -> str:
     directory still yields one socket per target.
     """
     directory = os.getenv("SSH_CONTROL_DIR", "").strip()
-    if not directory:
-        directory = os.path.join(
-            tempfile.gettempdir(), f"devops-agent-ssh-{os.getpid()}"
-        )
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    if stat.S_IMODE(os.stat(directory).st_mode) != 0o700:
-        # `makedirs` applies the mode only when it creates the directory, and
-        # `SSH_CONTROL_DIR` may point at one that already exists and is wider
-        # than that. A socket another user can reach is a session they can take
-        # over, so tighten it either way.
-        os.chmod(directory, 0o700)
+    if directory:
+        directory = _configured_control_directory(directory)
+    else:
+        directory = _default_control_directory()
     return os.path.join(directory, "%C")
 
 
@@ -74,16 +113,26 @@ def build_ssh_argv(host: str, remote_command: str) -> List[str]:
         # single master socket turns that into one handshake instead of twenty,
         # which also keeps fail2ban and MaxStartups from reading the agent as a
         # brute-force attempt.
-        argv.extend(
-            [
-                "-o",
-                "ControlMaster=auto",
-                "-o",
-                f"ControlPath={_control_path()}",
-                "-o",
-                "ControlPersist=60",
-            ]
-        )
+        try:
+            control_path = _control_path()
+        except OSError as error:
+            # A socket in a directory another user can reach or own is a session
+            # they can take over: `ControlMaster=auto` connects to it and sends
+            # the command through it, and those commands include the approved
+            # remediation steps `tools/executor.py` runs. Reuse is an
+            # optimisation, so give it up rather than the command.
+            log.warning("SSH connection reuse disabled: %s", error)
+        else:
+            argv.extend(
+                [
+                    "-o",
+                    "ControlMaster=auto",
+                    "-o",
+                    f"ControlPath={control_path}",
+                    "-o",
+                    "ControlPersist=60",
+                ]
+            )
 
     if _strict_host_key_checking():
         known_hosts = os.getenv("SSH_KNOWN_HOSTS", "").strip()
