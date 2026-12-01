@@ -50,6 +50,7 @@ from services.background_lock import (
 from services.alert_dedupe import AlertDeduper
 from services.incident_queue import QUEUE_PENDING, QUEUE_PROCESSING, IncidentQueue
 from services import metrics
+from services.approval_store import reference_expiry
 from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
@@ -1227,6 +1228,20 @@ async def slack_action(
                 "Slack approval accepted without an approver allowlist; set SLACK_APPROVER_IDS",
                 org_id=org_id,
                 approver_id=actor_id,
+            )
+        expires_at = reference_expiry(cmd)
+        if expires_at is not None and time.time() >= expires_at:
+            _record_slack_decision(org_id, incident_id, "expired", actor_id, actor_name, cmd)
+            expired_at = datetime.fromtimestamp(expires_at, timezone.utc).strftime("%H:%M UTC on %Y-%m-%d")
+            return JSONResponse(
+                {
+                    "response_type": "ephemeral",
+                    "replace_original": False,
+                    "text": (
+                        f"⌛ This approval expired at {expired_at}; nothing was run. "
+                        "Ask the agent to request it again."
+                    ),
+                }
             )
         _record_slack_decision(org_id, incident_id, "approved", actor_id, actor_name, cmd)
         background_tasks.add_task(agent.execute_approved_action, incident_id, cmd, org_id=org_id)

@@ -571,6 +571,12 @@ and a warning is logged. Every approval, rejection and refusal is stored as an
 `approval-<timestamp>-<decision>.json` incident log with the Slack user ID and name and the command,
 and the confirmation message names the approver.
 
+**Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
+300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after
+expiry gets an ephemeral "This approval expired at HH:MM UTC" reply, nothing runs, and the click is
+stored with the decision `expired`. Changing either setting does not affect buttons already sent: each
+reference carries its own expiry.
+
 **Content-Type:** `application/x-www-form-urlencoded`
 
 **Headers:**
