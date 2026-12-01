@@ -14,6 +14,8 @@ from services.alert_dedupe import AlertDeduper, alert_identity
 from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
 
+WEBHOOK_SECRET = "dedupe-test-secret"
+
 ALERT = {
     "status": "firing",
     "fingerprint": "a1b2c3d4e5f60718",
@@ -36,14 +38,15 @@ def queued(monkeypatch):
         return incident_id
 
     monkeypatch.setattr(server, "enqueue_incident", fake_enqueue)
-    monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+    monkeypatch.setenv("WEBHOOK_SECRET", WEBHOOK_SECRET)
     monkeypatch.delenv("ALERT_DEDUPE_WINDOW_SEC", raising=False)
     return calls
 
 
 @pytest.fixture
 def client(queued):
-    return TestClient(server.app)
+    # Alertmanager and Grafana authenticate with the secret as a bearer token.
+    return TestClient(server.app, headers={"Authorization": f"Bearer {WEBHOOK_SECRET}"})
 
 
 @pytest.mark.parametrize("endpoint", ["/webhook/alertmanager", "/webhook/grafana"])

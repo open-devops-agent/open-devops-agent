@@ -27,7 +27,7 @@
 
 **Network Security:**
 - TLS/SSL encryption for all communications
-- Webhook authentication is checked when `WEBHOOK_SECRET` is configured ([webhook gate](api/server.py#L264)).
+- Webhook authentication is required: without `WEBHOOK_SECRET`, webhooks are rejected with 503 unless `WEBHOOK_AUTH_DISABLED=true` ([webhook gate](api/server.py#L460)).
 - Optional IP allowlist via `ALLOWED_IPS` ([api/ip_allowlist.py](api/ip_allowlist.py)); also filter at the load balancer when possible
 - Alertmanager and Grafana accept `WEBHOOK_SECRET` as a bearer token or an HMAC signature ([webhook handlers](api/server.py#L468)).
 - Optional VPN/bastion integration
@@ -47,11 +47,11 @@ WEBHOOK_SECRET=<strong-secret>
 SLACK_SIGNING_SECRET=<slack-signing-secret>
 ```
 
-With `WEBHOOK_SECRET` set, webhook handlers check HMAC-SHA256 signatures or supported shared-token headers. Alertmanager and Grafana accept bearer tokens; GitLab accepts `X-Gitlab-Token`. These checks accept requests without authentication when the secret is unset ([webhook gate](api/server.py#L264), [Alertmanager/Grafana handlers](api/server.py#L468), [GitLab handler](api/server.py#L536), [verification functions](api/webhook_auth.py#L33)).
+With `WEBHOOK_SECRET` set, webhook handlers check HMAC-SHA256 signatures or supported shared-token headers. Alertmanager and Grafana accept bearer tokens; GitLab accepts `X-Gitlab-Token`. When the secret is unset, webhooks fail closed with 503 naming the variable to set; the server still starts, so `/health` and `/metrics` keep working ([webhook gate](api/server.py#L460), [Alertmanager/Grafana handlers](api/server.py#L468), [GitLab handler](api/server.py#L536), [verification functions](api/webhook_auth.py#L33)).
 
-Slack actions verify Slack signatures and request timestamps when `SLACK_SIGNING_SECRET` is configured; the check accepts requests when that secret is unset ([Slack handler](api/server.py#L678), [Slack verification](api/webhook_auth.py#L97)).
+Slack actions verify Slack signatures and request timestamps with `SLACK_SIGNING_SECRET`; without it, `/slack/action` fails closed with 503 ([Slack handler](api/server.py#L1204), [Slack verification](api/webhook_auth.py#L97)).
 
-The API logs a warning at startup for each of `WEBHOOK_SECRET` and `SLACK_SIGNING_SECRET` that is unset, so running without them is visible in the logs; requests are still accepted ([startup check](api/server.py#L240)).
+`WEBHOOK_AUTH_DISABLED=true` and `SLACK_AUTH_DISABLED=true` are explicit local-development opt-outs that accept unsigned requests only while the matching secret is unset; a configured secret is always verified ([opt-outs](api/webhook_auth.py#L47)). The API logs a startup warning for an unset secret, an active opt-out, and an opt-out that is ignored because its secret is set ([startup check](api/server.py#L301)).
 
 **Layer 2: Authorization**
 
@@ -412,7 +412,7 @@ CREDENTIALS_MASTER_KEY=<fernet-key>
 
 TLS is terminated in front of the agent (see Layer 3).
 
-Webhook and Slack authentication use these separate secrets; the management API uses `API_ADMIN_TOKEN` / `API_ORG_TOKENS` (setting `API_KEY` does nothing) ([webhook gate](api/server.py#L264), [Slack verification](api/webhook_auth.py#L97), [API application](api/server.py#L250)).
+Webhook and Slack authentication use these separate secrets; the management API uses `API_ADMIN_TOKEN` / `API_ORG_TOKENS` (setting `API_KEY` does nothing) ([webhook gate](api/server.py#L460), [Slack verification](api/webhook_auth.py#L97), [API application](api/server.py#L250)).
 
 `ENCRYPT_CREDENTIALS=true` enables Fernet encryption via `CREDENTIALS_MASTER_KEY` (or `CREDENTIALS_MASTER_KEY_FILE`).
 
@@ -532,7 +532,7 @@ jq '.timestamp > "2026-06-12T12:00:00Z"' audit.log
 
 **Highly unlikely with proper configuration:**
 
-- Webhook shared-secret checks require `WEBHOOK_SECRET`; the management API requires `API_ADMIN_TOKEN` or `API_ORG_TOKENS` with optional viewer/approver/admin roles ([webhook gate](api/server.py#L264), [API handlers](api/server.py#L304)).
+- Webhook shared-secret checks require `WEBHOOK_SECRET`; the management API requires `API_ADMIN_TOKEN` or `API_ORG_TOKENS` with optional viewer/approver/admin roles ([webhook gate](api/server.py#L460), [API handlers](api/server.py#L304)).
 - Slack signature verification requires `SLACK_SIGNING_SECRET` ([Slack verifier](api/webhook_auth.py#L97)). Restrict who can click Approve with `SLACK_APPROVER_IDS` (global or per org); each decision is recorded with the Slack user who made it.
 - Optional `ALLOWED_IPS` allowlist in the API; also configure IP filtering at the load balancer ([api/ip_allowlist.py](api/ip_allowlist.py)).
 - Deploy in private network

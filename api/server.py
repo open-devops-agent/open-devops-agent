@@ -37,11 +37,13 @@ from api.webhook_auth import (
     bearer_token,
     get_slack_signing_secret,
     get_webhook_secret,
+    slack_auth_disabled,
     verify_hmac_sha256_signature,
     verify_slack_signature,
     verify_static_webhook_token,
     verify_webhook_auth,
     verify_webhook_request,
+    webhook_auth_disabled,
 )
 from services.background_lock import (
     acquire_background_worker_lock,
@@ -297,20 +299,43 @@ async def enqueue_incident(context: dict, incident_id: Optional[str] = None) -> 
 
 
 def _warn_missing_webhook_secrets() -> None:
-    """Warn at startup when webhook or Slack signature verification is off (#64).
+    """Warn at startup about webhook and Slack authentication settings (#64).
 
-    Without these secrets every request to the matching endpoints is accepted
-    unauthenticated, so a production misconfiguration should not be silent.
+    Unset secrets fail closed (503), so say so; an active opt-out accepts
+    unauthenticated requests, so that must not be silent either. An opt-out set
+    alongside a secret has no effect, which is worth flagging as a likely mistake.
     """
-    if not get_webhook_secret():
+    _warn_auth_setting(
+        secret=get_webhook_secret(),
+        disabled=webhook_auth_disabled(),
+        secret_var="WEBHOOK_SECRET",
+        opt_out_var="WEBHOOK_AUTH_DISABLED",
+        routes="/webhook/*",
+        check="signature or token verification",
+    )
+    _warn_auth_setting(
+        secret=get_slack_signing_secret(),
+        disabled=slack_auth_disabled(),
+        secret_var="SLACK_SIGNING_SECRET",
+        opt_out_var="SLACK_AUTH_DISABLED",
+        routes="/slack/action",
+        check="signature verification",
+    )
+
+
+def _warn_auth_setting(
+    *, secret: str, disabled: bool, secret_var: str, opt_out_var: str, routes: str, check: str
+) -> None:
+    if secret and disabled:
         log.warning(
-            "WEBHOOK_SECRET is not set: /webhook/* requests are accepted without "
-            "signature or token verification"
+            f"{opt_out_var}=true is ignored because {secret_var} is set: {routes} requests are verified"
         )
-    if not get_slack_signing_secret():
+    elif disabled:
+        log.warning(f"{opt_out_var}=true: {routes} requests are accepted without {check}")
+    elif not secret:
         log.warning(
-            "SLACK_SIGNING_SECRET is not set: /slack/action requests are accepted "
-            "without signature verification"
+            f"{secret_var} is not set: {routes} requests are rejected with 503 unless the "
+            f"org has its own secret (set {secret_var}, or {opt_out_var}=true for local development)"
         )
 
 
@@ -451,9 +476,20 @@ def _require_webhook_auth(
             ):
                 return claimed_org
             raise HTTPException(status_code=401, detail="Invalid signature")
-    if get_webhook_secret() and not verify_webhook_auth(body, signature, static_token):
-        raise HTTPException(status_code=401, detail="Invalid signature")
-    return None
+    if get_webhook_secret():
+        if not verify_webhook_auth(body, signature, static_token):
+            raise HTTPException(status_code=401, detail="Invalid signature")
+        return None
+    # No secret configured: fail closed unless explicitly opted out (#64).
+    if webhook_auth_disabled():
+        return None
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            "Webhook authentication is not configured. Set WEBHOOK_SECRET "
+            "(or WEBHOOK_AUTH_DISABLED=true for local development)."
+        ),
+    )
 
 
 def _org_secret(org_id: str, key: str) -> str:
@@ -1176,10 +1212,21 @@ async def slack_action(
     # is not accepted for its approvals (#61).
     claimed_org = _slack_claimed_org(body)
     org_signing_secret = _org_secret(claimed_org, "SLACK_SIGNING_SECRET") if claimed_org else ""
-    if not verify_slack_signature(
-        body, x_slack_request_timestamp, x_slack_signature, signing_secret=org_signing_secret or None
-    ):
-        raise HTTPException(status_code=401, detail="Invalid Slack signature")
+    signing_secret = org_signing_secret or get_slack_signing_secret()
+    if signing_secret:
+        if not verify_slack_signature(
+            body, x_slack_request_timestamp, x_slack_signature, signing_secret=signing_secret
+        ):
+            raise HTTPException(status_code=401, detail="Invalid Slack signature")
+    elif not slack_auth_disabled():
+        # No signing secret configured: fail closed unless explicitly opted out (#64).
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Slack request verification is not configured. Set SLACK_SIGNING_SECRET "
+                "(or SLACK_AUTH_DISABLED=true for local development)."
+            ),
+        )
 
     from urllib.parse import parse_qs
     form = parse_qs(body.decode())
