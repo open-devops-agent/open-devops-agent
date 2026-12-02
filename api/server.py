@@ -38,6 +38,8 @@ from api.webhook_auth import (
     get_slack_signing_secret,
     get_webhook_secret,
     verify_hmac_sha256_signature,
+    DEFAULT_TIMESTAMP_AGE_SEC,
+    verify_signed_payload,
     verify_slack_signature,
     verify_static_webhook_token,
     verify_webhook_auth,
@@ -48,6 +50,7 @@ from services.background_lock import (
     release_background_worker_lock,
 )
 from services.alert_dedupe import AlertDeduper
+from services.webhook_replay import DeliveryLedger
 from services.incident_queue import QUEUE_PENDING, QUEUE_PROCESSING, IncidentQueue
 from services import metrics
 from services.approval_store import reference_expiry
@@ -71,6 +74,7 @@ agent = DevOpsAgent()
 notifier = SlackNotifier()
 incident_queue = IncidentQueue()
 alert_deduper = AlertDeduper()
+delivery_ledger = DeliveryLedger()
 incident_store = IncidentStore()
 org_docs = OrgDocs()
 org_config = OrgConfig()
@@ -437,6 +441,7 @@ def _require_webhook_auth(
     signature: Optional[str] = None,
     static_token: Optional[str] = None,
     claimed_org: Optional[str] = None,
+    timestamp: Optional[str] = None,
 ) -> Optional[str]:
     """Authenticate a webhook. Returns the org it is bound to, or None for the platform secret.
 
@@ -446,12 +451,12 @@ def _require_webhook_auth(
     if claimed_org:
         org_secret = _org_webhook_secret(claimed_org)
         if org_secret:
-            if (signature and verify_hmac_sha256_signature(body, signature, org_secret)) or (
+            if (signature and verify_signed_payload(body, signature, org_secret, timestamp)) or (
                 static_token and verify_static_webhook_token(static_token, org_secret)
             ):
                 return claimed_org
             raise HTTPException(status_code=401, detail="Invalid signature")
-    if get_webhook_secret() and not verify_webhook_auth(body, signature, static_token):
+    if get_webhook_secret() and not verify_webhook_auth(body, signature, static_token, timestamp):
         raise HTTPException(status_code=401, detail="Invalid signature")
     return None
 
@@ -501,6 +506,31 @@ def _authorize_webhook_org(bound_org: Optional[str], target_org: str) -> None:
 async def _enqueue_webhook_incident(bound_org: Optional[str], context: dict, **kwargs) -> str:
     _authorize_webhook_org(bound_org, _org_id(context))
     return await enqueue_incident(context, **kwargs)
+
+
+def _duplicate_delivery(
+    bound_org: Optional[str],
+    claimed_org: Optional[str],
+    source: str,
+    delivery_id: Optional[str],
+    ttl: Optional[int] = None,
+) -> Optional[JSONResponse]:
+    """A 200 for a delivery already handled inside the window (#194).
+
+    Senders that send a delivery id are recognised by it; the ones that only
+    sign the request are recognised by the signature, which is remembered for
+    the timestamp window rather than the delivery TTL.
+    """
+    if not delivery_id:
+        return None
+    org = bound_org or claimed_org or os.getenv("ORG_ID", "default")
+    fresh, marker = delivery_ledger.claim(org, source, delivery_id, ttl)
+    if fresh:
+        return None
+    return JSONResponse(
+        {"status": "duplicate", "source": source, "delivery_id": marker.get("delivery_id", delivery_id)},
+        status_code=200,
+    )
 
 
 # ─── Routes ───────────────────────────────────────────────────────────────────
@@ -761,10 +791,17 @@ async def github_webhook(
     x_github_event: str = Header(None),
     x_hub_signature_256: str = Header(None),
     x_org_id: str = Header(None, alias="X-Org-ID"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+    x_github_delivery: str = Header(None, alias="X-GitHub-Delivery"),
 ):
     body = await request.body()
 
-    bound_org = _require_webhook_auth(body, x_hub_signature_256, claimed_org=x_org_id)
+    bound_org = _require_webhook_auth(
+        body, x_hub_signature_256, claimed_org=x_org_id, timestamp=x_webhook_timestamp
+    )
+    duplicate = _duplicate_delivery(bound_org, x_org_id, "github", x_github_delivery)
+    if duplicate is not None:
+        return duplicate
 
     payload = _parse_json_body(body)
 
@@ -864,6 +901,7 @@ async def alertmanager_webhook(
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
     authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     """Alertmanager alerts. Auth: HMAC signature or `Authorization: Bearer <WEBHOOK_SECRET>`."""
     body = await request.body()
@@ -872,6 +910,7 @@ async def alertmanager_webhook(
         signature=x_hub_signature_256 or x_webhook_signature,
         static_token=bearer_token(authorization),
         claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
 
     payload = _parse_json_body(body)
@@ -897,6 +936,7 @@ async def grafana_webhook(
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
     authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     """Grafana Alerting webhook contact point.
 
@@ -909,6 +949,7 @@ async def grafana_webhook(
         signature=x_hub_signature_256 or x_webhook_signature,
         static_token=bearer_token(authorization),
         claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
 
     payload = _parse_json_body(body)
@@ -943,6 +984,8 @@ async def gitlab_webhook(
     x_gitlab_token: str = Header(None, alias="X-Gitlab-Token"),
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+    x_gitlab_event_uuid: str = Header(None, alias="X-Gitlab-Event-UUID"),
 ):
     """GitLab pipeline failures and merge-request events for code review."""
     body = await request.body()
@@ -951,7 +994,12 @@ async def gitlab_webhook(
         signature=x_hub_signature_256 or x_webhook_signature,
         static_token=x_gitlab_token,
         claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
+    duplicate = _duplicate_delivery(bound_org, x_org_id, "gitlab", x_gitlab_event_uuid)
+    if duplicate is not None:
+        return duplicate
+
     payload = _parse_json_body(body)
     event = (x_gitlab_event or payload.get("object_kind") or "").lower()
 
@@ -1009,12 +1057,21 @@ async def bitbucket_webhook(
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
     x_hub_signature: str = Header(None, alias="X-Hub-Signature"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+    x_request_uuid: str = Header(None, alias="X-Request-UUID"),
 ):
     """Bitbucket Cloud pull-request events for code review."""
     body = await request.body()
     bound_org = _require_webhook_auth(
-        body, x_hub_signature_256 or x_webhook_signature or x_hub_signature, claimed_org=x_org_id
+        body,
+        x_hub_signature_256 or x_webhook_signature or x_hub_signature,
+        claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
+    duplicate = _duplicate_delivery(bound_org, x_org_id, "bitbucket", x_request_uuid)
+    if duplicate is not None:
+        return duplicate
+
     payload = _parse_json_body(body)
     event = (x_event_key or "").lower()
     if event in ("pullrequest:created", "pullrequest:updated"):
@@ -1071,6 +1128,7 @@ async def pagerduty_webhook(
     x_org_id: str = Header(None, alias="X-Org-ID"),
     x_pagerduty_signature: str = Header(None, alias="X-PagerDuty-Signature"),
     authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     """PagerDuty V3 webhook subscription: triggered or reopened incidents become agent incidents (#17).
 
@@ -1093,7 +1151,12 @@ async def pagerduty_webhook(
     elif platform_secret and not get_webhook_secret():
         raise HTTPException(status_code=401, detail="PagerDuty signature required")
     else:
-        bound_org = _require_webhook_auth(body, static_token=bearer_token(authorization), claimed_org=x_org_id)
+        bound_org = _require_webhook_auth(
+            body,
+            static_token=bearer_token(authorization),
+            claimed_org=x_org_id,
+            timestamp=x_webhook_timestamp,
+        )
 
     payload = _parse_json_body(body)
     event = payload.get("event") or {}
@@ -1146,13 +1209,27 @@ async def manual_trigger(
     x_org_id: str = Header(None, alias="X-Org-ID"),
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     body = await request.body()
     context = _parse_json_body(body)
     claimed = x_org_id or (context.get("org_id") if isinstance(context, dict) else None)
     bound_org = _require_webhook_auth(
-        body, x_hub_signature_256 or x_webhook_signature, claimed_org=claimed if isinstance(claimed, str) else None
+        body,
+        x_hub_signature_256 or x_webhook_signature,
+        claimed_org=claimed if isinstance(claimed, str) else None,
+        timestamp=x_webhook_timestamp,
     )
+
+    duplicate = _duplicate_delivery(
+        bound_org,
+        claimed if isinstance(claimed, str) else None,
+        "manual-signature",
+        x_hub_signature_256 or x_webhook_signature,
+        ttl=DEFAULT_TIMESTAMP_AGE_SEC,
+    )
+    if duplicate is not None:
+        return duplicate
 
     if "type" not in context:
         raise HTTPException(status_code=400, detail="'type' field required")
