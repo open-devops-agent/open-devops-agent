@@ -93,7 +93,13 @@ class SlackNotifier:
                         "text": {"type": "plain_text", "text": "❌ Reject"},
                         "style": "danger",
                         "action_id": "reject_action",
-                        "value": "reject",
+                        "value": json.dumps(
+                            {
+                                "org_id": current_org_id(),
+                                "incident_id": "PENDING",
+                                "command": encoded,
+                            }
+                        ),
                     },
                 ],
             })

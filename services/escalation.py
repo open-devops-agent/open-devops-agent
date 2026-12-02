@@ -33,6 +33,7 @@ REASON_LABELS = {
     "not_grounded": "Insufficient evidence — possible hallucination risk",
     "max_steps_reached": "Max agent steps reached without fix",
     "ai_cannot_solve": "Issue outside agent capabilities",
+    "approval_rejected": "A human rejected the approval request",
 }
 
 
