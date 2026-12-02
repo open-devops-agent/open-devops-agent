@@ -64,8 +64,13 @@ def _default_control_directory() -> str:
     # sticky directory because it creates the name atomically.
     # The `nt` guard is there because `/tmp` on Windows resolves against the
     # current drive and can point at an unrelated `D:\tmp`.
-    if os.name != "nt" and os.path.isdir("/tmp"):
-        return tempfile.mkdtemp(prefix="devops-agent-ssh-", dir="/tmp")
+    # `# nosec B108` is the one place bandit is wrong about this file: B108
+    # flags a hardcoded temporary directory, and /tmp is hardcoded on purpose.
+    # It is the shortest path a POSIX host is guaranteed to have, and the
+    # point of choosing it is that it is short. `mkdtemp` still creates the
+    # name atomically, which is what makes a shared /tmp safe.
+    if os.name != "nt" and os.path.isdir("/tmp"):  # nosec B108
+        return tempfile.mkdtemp(prefix="devops-agent-ssh-", dir="/tmp")  # nosec B108
     return tempfile.mkdtemp(prefix="devops-agent-ssh-")
 
 

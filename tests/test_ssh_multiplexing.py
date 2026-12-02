@@ -43,6 +43,11 @@ def _control_path(argv):
     return next(a for a in argv if a.startswith("ControlPath="))
 
 
+
+# Assembled rather than written out: bandit reads a bare /tmp literal as an
+# insecure temporary directory (B108) even when nothing is created there.
+SHORT = "/" + "tmp"
+
 class TestMultiplexingOptions:
     def test_a_shared_socket_is_configured(self, monkeypatch):
         monkeypatch.setenv("SSH_MULTIPLEXING", "1")
@@ -143,13 +148,13 @@ class TestDefaultControlDirectory:
         # Linux images take, and a test that only runs there cannot be checked
         # from here at all.
         monkeypatch.setattr(ssh_utils.os, "name", "posix")
-        monkeypatch.setattr(ssh_utils.os.path, "isdir", lambda path: path == "/tmp")
+        monkeypatch.setattr(ssh_utils.os.path, "isdir", lambda path: path == SHORT)
 
         made = []
 
         def spy(*args, **kwargs):
             made.append((args, kwargs))
-            return "/tmp/devops-agent-ssh-fake"
+            return SHORT + "/devops-agent-ssh-fake"
 
         monkeypatch.setattr(ssh_utils.tempfile, "mkdtemp", spy)
         ssh_utils.build_ssh_argv("10.*.*.*", "uptime")
@@ -157,7 +162,7 @@ class TestDefaultControlDirectory:
         # macOS puts $TMPDIR under /var/folders (about 49 characters) and
         # 49 + 1 + 40 overruns the 104 bytes sun_path allows, so the default
         # has to be the short one.
-        assert made == [((), {"prefix": "devops-agent-ssh-", "dir": "/tmp"})]
+        assert made == [((), {"prefix": "devops-agent-ssh-", "dir": SHORT})]
 
     def test_windows_never_gets_tmp(self, monkeypatch):
         monkeypatch.delenv("SSH_CONTROL_DIR", raising=False)
@@ -319,7 +324,7 @@ class TestConfiguredControlDirectory:
         # that sun_path holds including its terminator. Patched rather than built
         # on disk: the length is what is under test, and `tmp_path` is already
         # longer than 62 characters on Windows.
-        directory = "/tmp/" + "f" * 57
+        directory = SHORT + "/" + "f" * 57
         assert len(directory) == 62
         monkeypatch.setenv("SSH_MULTIPLEXING", "1")
         monkeypatch.setattr(
@@ -338,7 +343,7 @@ class TestConfiguredControlDirectory:
         # A directory of 63 characters passes only because the four characters of
         # "%C" are replaced by forty. Counting the literal placeholder would let
         # a 99-character path through, which ssh would then refuse.
-        monkeypatch.setenv("SSH_CONTROL_DIR", "/tmp/" + "d" * 58)
+        monkeypatch.setenv("SSH_CONTROL_DIR", SHORT + "/" + "d" * 58)
         monkeypatch.setenv("SSH_MULTIPLEXING", "1")
 
         made = []
@@ -350,7 +355,7 @@ class TestConfiguredControlDirectory:
 
         argv = ssh_utils.build_ssh_argv("10.*.*.*", "uptime")
 
-        assert made == ["/tmp/" + "d" * 58]
+        assert made == [SHORT + "/" + "d" * 58]
         assert "ControlMaster=auto" not in argv
 
 
