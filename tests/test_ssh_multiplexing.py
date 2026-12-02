@@ -13,6 +13,11 @@ that: reuse is an optimisation, so it is the thing that is given up.
 OpenSSH for Windows 9.5p2 aborts on `ControlPath` with
 `getsockname failed: Not a socket`, even when `ControlMaster=no`, so the option
 must be absent there rather than merely inert.
+
+The path also has a hard limit: `sun_path` is 104 bytes on macOS and the BSDs,
+`%C` expands to 40 hex characters, and ssh exits with "ControlPath too long"
+before it connects when the two do not fit together. That is why a directory
+that is too long also drops the reuse rather than the connection.
 """
 
 import asyncio
@@ -112,10 +117,67 @@ class TestDefaultControlDirectory:
         monkeypatch.delenv("SSH_CONTROL_DIR", raising=False)
         monkeypatch.setenv("SSH_MULTIPLEXING", "1")
 
+        # Asserted on the calls, not on the path: on macOS `gettempdir()` and
+        # `/tmp` are the same directory, so comparing two paths would pass
+        # even without the cache.
+        made = []
+        real_mkdtemp = ssh_utils.tempfile.mkdtemp
+
+        def spy(*args, **kwargs):
+            path = real_mkdtemp(*args, **kwargs)
+            made.append(path)
+            return path
+
+        monkeypatch.setattr(ssh_utils.tempfile, "mkdtemp", spy)
         first = _control_path(ssh_utils.build_ssh_argv("10.*.*.*", "uptime"))
         second = _control_path(ssh_utils.build_ssh_argv("10.*.*.*", "dfs -h"))
 
         assert first == second
+        assert len(made) == 1
+
+    def test_the_short_directory_wins_when_tmp_exists(self, monkeypatch):
+        monkeypatch.delenv("SSH_CONTROL_DIR", raising=False)
+        monkeypatch.setenv("SSH_MULTIPLEXING", "1")
+
+        # Faked rather than skipped on Windows: this is the branch macOS and the
+        # Linux images take, and a test that only runs there cannot be checked
+        # from here at all.
+        monkeypatch.setattr(ssh_utils.os, "name", "posix")
+        monkeypatch.setattr(ssh_utils.os.path, "isdir", lambda path: path == "/tmp")
+
+        made = []
+
+        def spy(*args, **kwargs):
+            made.append((args, kwargs))
+            return "/tmp/devops-agent-ssh-fake"
+
+        monkeypatch.setattr(ssh_utils.tempfile, "mkdtemp", spy)
+        ssh_utils.build_ssh_argv("10.*.*.*", "uptime")
+
+        # macOS puts $TMPDIR under /var/folders (about 49 characters) and
+        # 49 + 1 + 40 overruns the 104 bytes sun_path allows, so the default
+        # has to be the short one.
+        assert made == [((), {"prefix": "devops-agent-ssh-", "dir": "/tmp"})]
+
+    def test_windows_never_gets_tmp(self, monkeypatch):
+        monkeypatch.delenv("SSH_CONTROL_DIR", raising=False)
+        monkeypatch.setenv("SSH_MULTIPLEXING", "1")
+
+        # `/tmp` on Windows resolves against the current drive and can point at
+        # an unrelated `D:\\tmp`, so the guard has to hold even when it exists.
+        monkeypatch.setattr(ssh_utils.os, "name", "nt")
+        monkeypatch.setattr(ssh_utils.os.path, "isdir", lambda path: True)
+
+        made = []
+
+        def spy(*args, **kwargs):
+            made.append((args, kwargs))
+            return "C:\\Users\\fake\\devops-agent-ssh-fake"
+
+        monkeypatch.setattr(ssh_utils.tempfile, "mkdtemp", spy)
+        ssh_utils._control_path()
+
+        assert made == [((), {"prefix": "devops-agent-ssh-"})]
 
 
 class TestConfiguredControlDirectory:
@@ -234,6 +296,61 @@ class TestConfiguredControlDirectory:
 
         argv = ssh_utils.build_ssh_argv("10.*.*.*", "uptime")
 
+        assert "ControlMaster=auto" not in argv
+
+    def test_a_long_directory_disables_reuse(self, monkeypatch, tmp_path, caplog):
+        # macOS $TMPDIR is about 49 characters; with %C that is already 90, and
+        # anything past 63 leaves no room inside the 104 bytes sun_path holds.
+        directory = tmp_path / ("x" * 80)
+        monkeypatch.setenv("SSH_CONTROL_DIR", str(directory))
+        monkeypatch.setenv("SSH_MULTIPLEXING", "1")
+
+        with caplog.at_level(logging.WARNING, logger="tools.ssh_utils"):
+            argv = ssh_utils.build_ssh_argv("10.*.*.*", "uptime")
+
+        # ssh exits with "ControlPath too long" before it connects, so this has
+        # to cost the reuse rather than every command to that host.
+        assert "ControlMaster=auto" not in argv
+        assert not any(a.startswith("ControlPath=") for a in argv)
+        assert "reuse disabled" in caplog.text
+
+    def test_a_directory_that_just_fits_keeps_the_reuse(self, monkeypatch):
+        # 62 characters + "/" + the 40-character hash is 103, one under the 104
+        # that sun_path holds including its terminator. Patched rather than built
+        # on disk: the length is what is under test, and `tmp_path` is already
+        # longer than 62 characters on Windows.
+        directory = "/tmp/" + "f" * 57
+        assert len(directory) == 62
+        monkeypatch.setenv("SSH_MULTIPLEXING", "1")
+        monkeypatch.setattr(
+            ssh_utils, "_configured_control_directory", lambda path: path
+        )
+        monkeypatch.setattr(ssh_utils, "_control_path", lambda: directory + "/%C")
+
+        argv = ssh_utils.build_ssh_argv("10.*.*.*", "uptime")
+
+        # The boundary is "too long", not "long": a path that fits still gets
+        # a socket, so the check cannot quietly become a blanket refusal.
+        assert "ControlMaster=auto" in argv
+        assert _control_path(argv).endswith("%C")
+
+    def test_the_hash_length_is_counted_not_the_placeholder(self, monkeypatch):
+        # A directory of 63 characters passes only because the four characters of
+        # "%C" are replaced by forty. Counting the literal placeholder would let
+        # a 99-character path through, which ssh would then refuse.
+        monkeypatch.setenv("SSH_CONTROL_DIR", "/tmp/" + "d" * 58)
+        monkeypatch.setenv("SSH_MULTIPLEXING", "1")
+
+        made = []
+        monkeypatch.setattr(
+            ssh_utils,
+            "_configured_control_directory",
+            lambda directory: made.append(directory) or directory,
+        )
+
+        argv = ssh_utils.build_ssh_argv("10.*.*.*", "uptime")
+
+        assert made == ["/tmp/" + "d" * 58]
         assert "ControlMaster=auto" not in argv
 
 

@@ -11,6 +11,17 @@ from typing import List
 
 log = logging.getLogger(__name__)
 
+# `sun_path` holds the whole socket path and is 104 bytes on macOS and the
+# BSDs (108 on Linux), terminator included, so 103 characters fit. `%C`
+# always expands to 40 hex characters, so a directory longer than 62
+# characters leaves no room for the socket name and ssh exits with
+# "ControlPath too long" before it connects. macOS puts
+# `$TMPDIR` under /var/folders/... (about 49 characters), which is already
+# too long with the default `gettempdir()`. A path that cannot fit has to
+# cost the reuse, never the connection.
+_MAX_CONTROL_PATH = 104
+_CONTROL_HASH_LENGTH = 40
+
 
 def _strict_host_key_checking() -> bool:
     return os.getenv("SSH_STRICT_HOST_KEY_CHECKING", "true").lower() != "false"
@@ -46,6 +57,15 @@ def _default_control_directory() -> str:
     path, which `ControlMaster=auto` connects to as if it were our master.
     One directory per process is enough: `%C` still keeps one socket per target.
     """
+    # /tmp keeps the path short enough for `sun_path`. On macOS `$TMPDIR`
+    # is ~49 characters under /var/folders, and 49 + 1 + 40 overruns the 104
+    # bytes ssh allows, which makes every SSH command fail outright rather
+    # than merely lose the reuse. `mkdtemp` is safe in a world-writable
+    # sticky directory because it creates the name atomically.
+    # The `nt` guard is there because `/tmp` on Windows resolves against the
+    # current drive and can point at an unrelated `D:\tmp`.
+    if os.name != "nt" and os.path.isdir("/tmp"):
+        return tempfile.mkdtemp(prefix="devops-agent-ssh-", dir="/tmp")
     return tempfile.mkdtemp(prefix="devops-agent-ssh-")
 
 
@@ -123,16 +143,26 @@ def build_ssh_argv(host: str, remote_command: str) -> List[str]:
             # optimisation, so give it up rather than the command.
             log.warning("SSH connection reuse disabled: %s", error)
         else:
-            argv.extend(
-                [
-                    "-o",
-                    "ControlMaster=auto",
-                    "-o",
-                    f"ControlPath={control_path}",
-                    "-o",
-                    "ControlPersist=60",
-                ]
-            )
+            # `%C` is still a placeholder here; count what ssh will make of it.
+            resolved = len(control_path) - len("%C") + _CONTROL_HASH_LENGTH
+            if resolved >= _MAX_CONTROL_PATH:
+                log.warning(
+                    "SSH connection reuse disabled: control path would be %d bytes,"
+                    " over the %d ssh allows",
+                    resolved,
+                    _MAX_CONTROL_PATH,
+                )
+            else:
+                argv.extend(
+                    [
+                        "-o",
+                        "ControlMaster=auto",
+                        "-o",
+                        f"ControlPath={control_path}",
+                        "-o",
+                        "ControlPersist=60",
+                    ]
+                )
 
     if _strict_host_key_checking():
         known_hosts = os.getenv("SSH_KNOWN_HOSTS", "").strip()
