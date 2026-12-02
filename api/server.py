@@ -50,7 +50,13 @@ from services.background_lock import (
 from services.alert_dedupe import AlertDeduper
 from services.incident_queue import QUEUE_PENDING, QUEUE_PROCESSING, IncidentQueue
 from services import metrics
-from services.approval_store import reference_expiry
+from services.approval_store import (
+    LATE_APPROVAL_SECONDS,
+    ApprovalExpiryNotices,
+    format_duration,
+    format_utc,
+    reference_expiry,
+)
 from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
@@ -271,7 +277,9 @@ async def run_containment_reminders() -> int:
     for org_id in _retention_org_ids():
         try:
             with org_credentials(org_id):
-                sent += await remind_expired_blocks(incident_store.storage, SlackNotifier(), org_id)
+                notifier = SlackNotifier()
+                sent += await remind_expired_blocks(incident_store.storage, notifier, org_id)
+                sent += await ApprovalExpiryNotices().remind(notifier, org_id)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1232,20 +1240,21 @@ async def slack_action(
         expires_at = reference_expiry(cmd)
         if expires_at is not None and time.time() >= expires_at:
             _record_slack_decision(org_id, incident_id, "expired", actor_id, actor_name, cmd)
-            expired_at = datetime.fromtimestamp(expires_at, timezone.utc).strftime("%H:%M UTC on %Y-%m-%d")
             return JSONResponse(
                 {
                     "response_type": "ephemeral",
                     "replace_original": False,
                     "text": (
-                        f"⌛ This approval expired at {expired_at}; nothing was run. "
+                        f"⌛ This approval expired at {format_utc(expires_at)}; nothing was run. "
                         "Ask the agent to request it again."
                     ),
                 }
             )
         _record_slack_decision(org_id, incident_id, "approved", actor_id, actor_name, cmd)
         background_tasks.add_task(agent.execute_approved_action, incident_id, cmd, org_id=org_id)
-        return JSONResponse({"text": f"✅ Approved by <@{actor_id}>. Executing: `{cmd}`"})
+        return JSONResponse(
+            {"text": f"✅ Approved by <@{actor_id}>{late_approval_note(org_id, cmd)}. Executing: `{cmd}`"}
+        )
 
     elif action_id == "reject_action":
         org_id = os.getenv("ORG_ID", "default")
@@ -1253,6 +1262,20 @@ async def slack_action(
         return JSONResponse({"text": f"❌ Rejected by <@{actor_id}>. Incident escalated to on-call."})
 
     return JSONResponse({"text": "Unknown action"})
+
+
+def late_approval_note(org_id: str, command: str) -> str:
+    try:
+        requested_at = ApprovalExpiryNotices().requested_at(command, org_id)
+    except Exception as exc:
+        log.warning("approval_age_lookup_failed", error=str(exc))
+        return ""
+    if requested_at is None:
+        return ""
+    age = time.time() - requested_at
+    if age < LATE_APPROVAL_SECONDS:
+        return ""
+    return f" (requested {format_duration(age)} ago; check it is still needed)"
 
 
 def _slack_approvers(org_id: str) -> set:
