@@ -577,6 +577,12 @@ expiry gets an ephemeral "This approval expired at HH:MM UTC" reply, nothing run
 stored with the decision `expired`. Changing either setting does not affect buttons already sent: each
 reference carries its own expiry.
 
+The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If nobody
+approves it in time, the containment reminder loop (`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one
+"This approval expired unanswered" message to the channel with the request's summary; a used approval
+is never reported. An approval clicked 15 minutes or more after it was requested names its age in the
+confirmation ("requested 3h 40m ago; check it is still needed").
+
 **Content-Type:** `application/x-www-form-urlencoded`
 
 **Headers:**
