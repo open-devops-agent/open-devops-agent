@@ -6,6 +6,7 @@ Durable queue + cloud storage for audit, logs, checkpoints, and org docs.
 import asyncio
 import base64
 import binascii
+import functools
 import hashlib
 import hmac
 import inspect
@@ -14,6 +15,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -508,6 +510,30 @@ async def _enqueue_webhook_incident(bound_org: Optional[str], context: dict, **k
     return await enqueue_incident(context, **kwargs)
 
 
+_current_claim: ContextVar[Optional[dict]] = ContextVar("webhook_claim", default=None)
+
+
+def _release_claim_on_failure(handler):
+    """Hand a delivery id back to its sender when the handler raises (#194).
+
+    The claim is taken before the body runs. Without releasing it, a storage
+    error or a failing enqueue leaves the sender's automatic redelivery —
+    same delivery id — answered ``duplicate`` for the whole window, and the
+    event is lost.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await handler(*args, **kwargs)
+        except Exception:
+            marker = _current_claim.get()
+            if marker:
+                delivery_ledger.release(marker)
+            raise
+
+    return wrapper
+
 def _duplicate_delivery(
     bound_org: Optional[str],
     claimed_org: Optional[str],
@@ -521,10 +547,12 @@ def _duplicate_delivery(
     sign the request are recognised by the signature, which is remembered for
     the timestamp window rather than the delivery TTL.
     """
+    _current_claim.set(None)
     if not delivery_id:
         return None
     org = bound_org or claimed_org or os.getenv("ORG_ID", "default")
     fresh, marker = delivery_ledger.claim(org, source, delivery_id, ttl)
+    _current_claim.set(marker if fresh else None)
     if fresh:
         return None
     return JSONResponse(
@@ -785,6 +813,7 @@ def _parse_json_body(body: Union[bytes, str]) -> Dict[str, Any]:
 
 
 @app.post("/webhook/github")
+@_release_claim_on_failure
 async def github_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
@@ -977,6 +1006,7 @@ async def grafana_webhook(
 
 
 @app.post("/webhook/gitlab")
+@_release_claim_on_failure
 async def gitlab_webhook(
     request: Request,
     x_org_id: str = Header(None, alias="X-Org-ID"),
@@ -1050,6 +1080,7 @@ async def gitlab_webhook(
 
 
 @app.post("/webhook/bitbucket")
+@_release_claim_on_failure
 async def bitbucket_webhook(
     request: Request,
     x_org_id: str = Header(None, alias="X-Org-ID"),
@@ -1204,6 +1235,7 @@ async def pagerduty_webhook(
 
 
 @app.post("/webhook/manual")
+@_release_claim_on_failure
 async def manual_trigger(
     request: Request,
     x_org_id: str = Header(None, alias="X-Org-ID"),

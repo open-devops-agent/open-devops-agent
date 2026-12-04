@@ -79,7 +79,7 @@ class DeliveryLedger:
             "received_at": now.isoformat(),
         }
         if self.storage.put_json_if_absent(key, marker):
-            return True, marker
+            return True, {**marker, "key": key}
 
         existing = self.storage.get_json(key) or {}
         try:
@@ -98,4 +98,20 @@ class DeliveryLedger:
         # Past the TTL, or a marker we cannot read: a sender may reuse an id, so
         # treat this as the first sighting again rather than dropping the event.
         self.storage.put_json(key, marker)
-        return True, marker
+        return True, {**marker, "key": key}
+
+    def release(self, marker: dict) -> bool:
+        """Give a delivery id back to its sender.
+
+        A claim is taken before the handler runs, so a handler that fails would
+        otherwise answer the sender's redelivery with ``duplicate`` for the whole
+        window: the sender retries with the same id, and the event is lost.
+        Deleting the marker makes that retry look like a first sighting again.
+
+        The key rides on the returned marker rather than being written into it, so
+        the stored record is exactly what it was.
+        """
+        key = (marker or {}).get("key")
+        if not key:
+            return False
+        return self.storage.delete(key)

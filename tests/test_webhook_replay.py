@@ -414,3 +414,54 @@ class TestManualTimestamp:
 
         assert first.json()["status"] == "queued"
         assert second.json()["status"] == "queued"
+
+
+class TestFailedDeliveryCanBeRetried:
+    """A handler that raised must not eat the sender's retry (#194).
+
+    Senders reuse the delivery id when they redeliver, so a marker left behind
+    by a failed attempt would answer every retry with ``duplicate`` until it
+    expired and the event would never be seen.
+    """
+
+    def test_the_marker_records_the_key_it_was_stored_under(self, ledger):
+        fresh, marker = ledger.claim("org-a", "github", "delivery-1")
+        assert fresh is True
+        assert marker["key"]
+
+    def test_releasing_hands_the_id_back(self, ledger):
+        fresh, marker = ledger.claim("org-a", "github", "delivery-1")
+        assert fresh is True
+        assert ledger.release(marker) is True
+        again, _ = ledger.claim("org-a", "github", "delivery-1")
+        assert again is True
+
+    def test_a_delivery_with_no_id_has_nothing_to_release(self, ledger):
+        fresh, marker = ledger.claim("org-a", "manual", "")
+        assert fresh is True
+        assert ledger.release(marker) is False
+
+    def test_a_retry_after_a_failure_is_queued(self, client, monkeypatch):
+        import api.server as srv
+
+        state = {"fail": True}
+
+        async def enqueue(*args, **kwargs):
+            if state["fail"]:
+                raise RuntimeError("storage is down")
+            return "INC-retry"
+
+        monkeypatch.setattr(srv, "_enqueue_webhook_incident", enqueue)
+        body = json.dumps(GITHUB_PAYLOAD).encode()
+        headers = {
+            "X-GitHub-Event": "workflow_run",
+            "X-Hub-Signature-256": _sign(body),
+            "X-GitHub-Delivery": "retry-after-failure-1",
+        }
+
+        assert client.post("/webhook/github", headers=headers, content=body).status_code == 500
+
+        state["fail"] = False
+        retry = client.post("/webhook/github", headers=headers, content=body)
+        assert retry.status_code == 200
+        assert retry.json()["status"] == "queued"
