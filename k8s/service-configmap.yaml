@@ -32,4 +32,7 @@ data:
 #   --from-literal=SLACK_WEBHOOK_URL=https://hooks.slack.com/... \
 #   --from-literal=GITHUB_TOKEN=ghp_... \
 #   --from-literal=WEBHOOK_SECRET=your-random-secret \
+#   --from-literal=SLACK_SIGNING_SECRET=your-slack-signing-secret \
 #   -n devops-tools
+# WEBHOOK_SECRET is required: without it /webhook/* returns 503 (#64).
+# SLACK_SIGNING_SECRET is required for Slack approval buttons (/slack/action).
