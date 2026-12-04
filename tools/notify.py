@@ -45,6 +45,7 @@ class SlackNotifier:
         resolved: bool = False,
         requires_approval: bool = False,
         approval_command: Optional[str] = None,
+        incident_id: Optional[str] = None,
     ):
         if not self._webhook_url():
             log.warning("SLACK_WEBHOOK_URL not set — skipping notification")
@@ -83,7 +84,7 @@ class SlackNotifier:
                         "value": json.dumps(
                             {
                                 "org_id": current_org_id(),
-                                "incident_id": "PENDING",
+                                "incident_id": incident_id or "PENDING",
                                 "command": encoded,
                             }
                         ),
@@ -96,7 +97,7 @@ class SlackNotifier:
                         "value": json.dumps(
                             {
                                 "org_id": current_org_id(),
-                                "incident_id": "PENDING",
+                                "incident_id": incident_id or "PENDING",
                                 "command": encoded,
                             }
                         ),
@@ -107,7 +108,7 @@ class SlackNotifier:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*Pending command:*\n```{approval_command}```",
+                    "text": f"*Pending command:*\n```{scrub_text(approval_command)}```",
                 },
             })
             expires_at = reference_expiry(approval_command)
@@ -141,12 +142,19 @@ class SlackNotifier:
             except Exception as e:
                 log.warning("approval_expiry_tracking_failed", error=str(e))
 
-    async def send_approval_request(self, description: str, command: str, encoded: str):
+    async def send_approval_request(
+        self,
+        description: str,
+        command: str,
+        encoded: str,
+        incident_id: Optional[str] = None,
+    ):
         await self.send_message(
             f"*Action requires approval:*\n{description}\n\n```{command}```",
             severity="warning",
             requires_approval=True,
             approval_command=command,
+            incident_id=incident_id,
         )
 
     async def send_resolution(self, incident_id: str, result: dict):

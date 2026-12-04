@@ -347,3 +347,135 @@ async def test_the_reject_button_carries_the_same_envelope_as_approve(monkeypatc
     assert reject["incident_id"] == approve["incident_id"]
     assert reject["command"] == approve["command"]
     assert base64.b64decode(reject["command"]).decode() == COMMAND
+
+
+async def _posted_buttons(monkeypatch, **kwargs):
+    """Send one approval request and return its action buttons by action_id."""
+    requests = []
+
+    def receive(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        "tools.notify.httpx.AsyncClient",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(receive), **kwargs),
+    )
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://slack.example/webhook")
+
+    await SlackNotifier().send_approval_request(
+        "Roll back the deployment", COMMAND, "ZW5jb2RlZA==", **kwargs
+    )
+
+    return {
+        element["action_id"]: json.loads(element["value"])
+        for block in requests[0]["blocks"]
+        if block["type"] == "actions"
+        for element in block["elements"]
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_buttons_carry_the_incident_the_caller_knows(monkeypatch):
+    """#250 - a button that always says PENDING can only be filed against nothing."""
+    buttons = await _posted_buttons(monkeypatch, incident_id="INC-42")
+
+    assert buttons["approve_action"]["incident_id"] == "INC-42"
+    assert buttons["reject_action"]["incident_id"] == "INC-42"
+
+
+@pytest.mark.asyncio
+async def test_a_caller_without_an_incident_says_pending_rather_than_inventing_one(monkeypatch):
+    """The placeholder survives only where the id genuinely is not known."""
+    buttons = await _posted_buttons(monkeypatch)
+
+    assert buttons["approve_action"]["incident_id"] == "PENDING"
+    assert buttons["reject_action"]["incident_id"] == "PENDING"
+
+
+def test_a_rejected_command_is_scrubbed_before_it_is_paged(env, monkeypatch):
+    """#250 - the description reaches PagerDuty, Jira and email, so secrets go first."""
+    client, execute, _, _ = env
+    escalate = AsyncMock()
+    monkeypatch.setattr(
+        server,
+        "escalation_service",
+        MagicMock(enabled=True, channels=["slack"], escalate=escalate),
+    )
+    monkeypatch.setattr(server, "org_agent_credentials", _plain_credentials)
+    secret = "mysql -u root --password=hunter2 -h db"
+
+    post_action(
+        client,
+        "reject_action",
+        rejection_value(command=secret),
+        user_id="U_DAVE",
+        user_name="dave",
+    )
+
+    escalate.assert_awaited_once()
+    decision, _, _ = escalate.await_args.args
+    assert "hunter2" not in decision.description
+    assert "[REDACTED_CREDENTIAL]" in decision.description
+    assert "mysql -u root" in decision.description
+    execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_agent_hands_the_incident_to_the_notifier():
+    """#250 - the id the loop knows has to reach the notification, not stop at the tool."""
+    from agent.core import DevOpsAgent
+
+    class _Stub:
+        def __init__(self):
+            self.notifier = AsyncMock()
+
+    stub = _Stub()
+    result = await DevOpsAgent._execute_tool(
+        stub,
+        "notify_slack",
+        {
+            "message": "Roll back the deployment",
+            "requires_approval": True,
+            "approval_command": COMMAND,
+        },
+        {},
+        incident_id="INC-7",
+    )
+
+    assert result == {"sent": True}
+    assert stub.notifier.send_message.await_args.kwargs["incident_id"] == "INC-7"
+
+@pytest.mark.asyncio
+async def test_the_pending_command_is_scrubbed_but_the_button_still_runs_it(monkeypatch):
+    """#250 - a secret in the approved command must not be echoed to the channel."""
+    requests = []
+
+    def receive(request):
+        requests.append(request.content.decode())
+        return httpx.Response(200)
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        "tools.notify.httpx.AsyncClient",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(receive), **kwargs),
+    )
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://slack.example/webhook")
+    secret = "mysql -u root --password=hunter2 -h db"
+
+    await SlackNotifier().send_approval_request(
+        "Inspect the database", secret, base64.b64encode(secret.encode()).decode()
+    )
+
+    assert "hunter2" not in requests[0]
+    assert "[REDACTED_CREDENTIAL]" in requests[0]
+    payload = json.loads(requests[0])
+    button = next(
+        element
+        for block in payload["blocks"]
+        if block["type"] == "actions"
+        for element in block["elements"]
+        if element["action_id"] == "approve_action"
+    )
+    assert base64.b64decode(json.loads(button["value"])["command"]).decode() == secret
