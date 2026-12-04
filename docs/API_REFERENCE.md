@@ -204,9 +204,27 @@ Returns org-scoped incident audit history from cloud storage.
       "duration_minutes": 4.2
     }
   ],
-  "total": 1
+  "total": 1,
+  "actions_applied": [
+    {
+      "event": "approved_action",
+      "incident_id": "INC-20260617120000-a1b2c3",
+      "command": "kubectl rollout restart deployment/api -n prod",
+      "approved_by": { "slack_user_id": "U012ABC", "slack_user_name": "alice" },
+      "outcome": "succeeded",
+      "returncode": 0,
+      "stdout": "deployment.apps/api restarted",
+      "started_at": "2026-06-17T12:05:00+00:00",
+      "finished_at": "2026-06-17T12:05:02+00:00",
+      "duration_seconds": 1.8
+    }
+  ]
 }
 ```
+
+`actions_applied` lists what Slack-approved commands actually did, newest first. Each entry records who
+approved it, the outcome (`succeeded`, `failed`, `blocked`, `emergency_stop` or `error`), the exit code,
+the scrubbed output and the timing. `events` only shows that an approval was requested and decided.
 
 When the agent cannot resolve an incident, audit entries include escalation metadata:
 
