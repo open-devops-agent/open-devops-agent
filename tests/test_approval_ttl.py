@@ -2,6 +2,7 @@ import time
 from uuid import uuid4
 
 import pytest
+from unittest.mock import ANY
 
 from services.approval_store import (
     CommandApprovalStore,
@@ -144,7 +145,9 @@ def test_unexpired_reference_is_approved_as_before(env):
     response = post_action(client, "approve_action", approval_value(command=reference))
 
     assert response.json()["text"].startswith("✅ Approved by")
-    execute.assert_awaited_once_with("INC-1", reference, org_id="org-a")
+    execute.assert_awaited_once_with(
+        "INC-1", reference, org_id="org-a", approved_by={"slack_user_id": ANY, "slack_user_name": ANY}
+    )
     assert decisions(store)[0]["decision"] == "approved"
 
 

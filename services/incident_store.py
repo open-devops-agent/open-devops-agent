@@ -87,6 +87,21 @@ class IncidentStore:
                 break
         return entries
 
+    def list_approved_actions(self, org_id: str, limit: int = 50) -> List[dict]:
+        """Outcomes of Slack-approved actions (#207), newest first."""
+        keys = [
+            key
+            for key in self.storage.list_keys(self.storage.org_prefix(org_id, "logs"))
+            if key.rsplit("/", 1)[-1].startswith("approved-action-")
+        ]
+        keys.sort(key=lambda key: key.rsplit("/", 1)[-1], reverse=True)
+        actions = []
+        for key in keys[: max(0, limit)]:
+            data = self.storage.get_json(key)
+            if isinstance(data, dict):
+                actions.append(data)
+        return actions
+
     def apply_retention(self, org_id: str) -> int:
         """Expire payloads; retain compact legacy and per-attempt terminal evidence."""
         if self.retention_days <= 0:
