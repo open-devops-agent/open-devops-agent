@@ -135,6 +135,35 @@ class TestTimestampedSignature:
         assert wa.verify_timestamped_signature(body, str(timestamp), _sign_at(timestamp, body), SECRET)
 
 
+class TestTimestampAgeSetting:
+    """`WEBHOOK_TIMESTAMP_AGE_SEC` is documented, so it has to be read.
+
+    Before this the setting appeared in `.env.example` but only the constant was
+    ever used, so an operator who narrowed the window got no narrower window.
+    """
+
+    def test_the_window_follows_the_setting(self, monkeypatch):
+        monkeypatch.setenv("WEBHOOK_TIMESTAMP_AGE_SEC", "60")
+        body = b'{"a": 1}'
+        inside = int(time.time()) - 30
+        outside = int(time.time()) - 90
+        assert wa.verify_timestamped_signature(body, str(inside), _sign_at(inside, body), SECRET)
+        assert not wa.verify_timestamped_signature(body, str(outside), _sign_at(outside, body), SECRET)
+
+    def test_an_unreadable_setting_falls_back_to_the_default(self, monkeypatch):
+        monkeypatch.setenv("WEBHOOK_TIMESTAMP_AGE_SEC", "not-a-number")
+        assert wa.timestamp_age_sec() == wa.DEFAULT_TIMESTAMP_AGE_SEC
+
+    def test_a_negative_setting_refuses_requests_rather_than_accepting_them(self, monkeypatch):
+        # A negative window would otherwise invert the comparison and accept
+        # everything, which is the opposite of what the setting is for.
+        monkeypatch.setenv("WEBHOOK_TIMESTAMP_AGE_SEC", "-1")
+        assert wa.timestamp_age_sec() == 0
+        body = b'{"a": 1}'
+        timestamp = int(time.time()) - 5
+        assert not wa.verify_timestamped_signature(body, str(timestamp), _sign_at(timestamp, body), SECRET)
+
+
 class TestSignatureSchemeSwitch:
     """`WEBHOOK_REQUIRE_TIMESTAMP` decides whether the old scheme still works."""
 

@@ -134,6 +134,21 @@ def verify_slack_signature(
 DEFAULT_TIMESTAMP_AGE_SEC = 300
 
 
+def timestamp_age_sec() -> int:
+    """How old a signed webhook may be, from ``WEBHOOK_TIMESTAMP_AGE_SEC``.
+
+    Bounded like the delivery TTL: a negative window would reject every request
+    in a way that reads like a signature failure, so it is clamped to 0, which
+    refuses them outright instead of pretending the secret is wrong.
+    """
+    try:
+        return max(
+            0, int(os.getenv("WEBHOOK_TIMESTAMP_AGE_SEC", str(DEFAULT_TIMESTAMP_AGE_SEC)))
+        )
+    except ValueError:
+        return DEFAULT_TIMESTAMP_AGE_SEC
+
+
 def timestamp_required() -> bool:
     """Whether a signed webhook must also carry ``X-Webhook-Timestamp`` (#194).
 
@@ -158,13 +173,14 @@ def verify_timestamped_signature(
     timestamp: Optional[str],
     signature: Optional[str],
     secret: str,
-    max_age_seconds: int = DEFAULT_TIMESTAMP_AGE_SEC,
+    max_age_seconds: Optional[int] = None,
 ) -> bool:
     """Verify HMAC over ``"{timestamp}.{body}"``, refusing a stale timestamp.
 
     The window is what makes a captured request stop being useful, so the age is
     checked before the signature: an old request is rejected even when it is
-    signed correctly.
+    signed correctly. ``max_age_seconds`` defaults to ``WEBHOOK_TIMESTAMP_AGE_SEC``
+    at call time, so an operator who sets it is actually obeyed.
     """
     if not secret or not signature or not timestamp:
         return False
@@ -172,7 +188,8 @@ def verify_timestamped_signature(
         sent = int(timestamp)
     except (TypeError, ValueError):
         return False
-    if abs(time.time() - sent) > max_age_seconds:
+    window = timestamp_age_sec() if max_age_seconds is None else max(0, max_age_seconds)
+    if abs(time.time() - sent) > window:
         return False
     expected = "sha256=" + hmac.new(
         secret.encode(), signature_basestring(str(sent), payload), hashlib.sha256

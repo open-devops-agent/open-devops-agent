@@ -38,7 +38,7 @@ from api.webhook_auth import (
     get_slack_signing_secret,
     get_webhook_secret,
     verify_hmac_sha256_signature,
-    DEFAULT_TIMESTAMP_AGE_SEC,
+    timestamp_age_sec,
     verify_signed_payload,
     verify_slack_signature,
     verify_static_webhook_token,
@@ -1226,7 +1226,7 @@ async def manual_trigger(
         claimed if isinstance(claimed, str) else None,
         "manual-signature",
         x_hub_signature_256 or x_webhook_signature,
-        ttl=DEFAULT_TIMESTAMP_AGE_SEC,
+        ttl=timestamp_age_sec(),
     )
     if duplicate is not None:
         return duplicate
