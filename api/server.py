@@ -605,7 +605,8 @@ async def get_audit(
     org = org_id or os.getenv("ORG_ID", "default")
     require_org_access(org, authorization, min_role="viewer")
     events = incident_store.list_audit(org, limit=limit)
-    return {"org_id": org, "events": events, "total": len(events)}
+    actions = incident_store.list_approved_actions(org, limit=limit)
+    return {"org_id": org, "events": events, "total": len(events), "actions_applied": actions}
 
 
 class DocUploadBody(BaseModel):
@@ -1251,7 +1252,13 @@ async def slack_action(
                 }
             )
         _record_slack_decision(org_id, incident_id, "approved", actor_id, actor_name, cmd)
-        background_tasks.add_task(agent.execute_approved_action, incident_id, cmd, org_id=org_id)
+        background_tasks.add_task(
+            agent.execute_approved_action,
+            incident_id,
+            cmd,
+            org_id=org_id,
+            approved_by={"slack_user_id": actor_id, "slack_user_name": actor_name},
+        )
         return JSONResponse(
             {"text": f"✅ Approved by <@{actor_id}>{late_approval_note(org_id, cmd)}. Executing: `{cmd}`"}
         )

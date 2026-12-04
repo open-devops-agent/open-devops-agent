@@ -5,7 +5,7 @@ import hmac
 import json
 import os
 import time
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 from urllib.parse import urlencode
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "dummy-test-key")
@@ -74,7 +74,9 @@ class TestWithoutAllowlist:
 
         assert response.status_code == 200
         assert response.json()["text"].startswith("✅ Approved by <@U_ANYONE>")
-        execute.assert_awaited_once_with("INC-1", COMMAND, org_id="org-a")
+        execute.assert_awaited_once_with(
+            "INC-1", COMMAND, org_id="org-a", approved_by={"slack_user_id": ANY, "slack_user_name": ANY}
+        )
         [record] = decisions(store)
         assert record["decision"] == "approved"
         assert record["slack_user_id"] == "U_ANYONE"
@@ -136,7 +138,9 @@ class TestPerOrgAllowlist:
         config.save("org-a", {"SLACK_APPROVER_IDS": "U_ACME_LEAD"})
         response = post_action(client, "approve_action", approval_value("org-b"), user_id="U_GLOBAL")
         assert response.json()["text"].startswith("✅ Approved")
-        execute.assert_awaited_once_with("INC-1", COMMAND, org_id="org-b")
+        execute.assert_awaited_once_with(
+            "INC-1", COMMAND, org_id="org-b", approved_by={"slack_user_id": ANY, "slack_user_name": ANY}
+        )
 
     def test_approver_ids_is_a_storable_org_key(self):
         config = OrgConfig(storage=MemoryStorage())

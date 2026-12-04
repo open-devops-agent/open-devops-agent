@@ -1,6 +1,6 @@
 import json
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import httpx
 import pytest
@@ -174,7 +174,9 @@ def test_late_approval_names_its_age(storage, env):
 
     text = response.json()["text"]
     assert text.startswith("✅ Approved by <@U_ALICE> (requested 3h 40m ago; check it is still needed).")
-    execute.assert_awaited_once_with("INC-1", reference, org_id="org-a")
+    execute.assert_awaited_once_with(
+        "INC-1", reference, org_id="org-a", approved_by={"slack_user_id": ANY, "slack_user_name": ANY}
+    )
     assert decisions(store)[0]["decision"] == "approved"
 
 
