@@ -1365,7 +1365,9 @@ class DevOpsAgent:
                         log.warning("Tool refused by incident policy", tool=block.name, policy=blocked["policy"])
                         result = blocked
                     else:
-                        result = await self._execute_tool(block.name, block.input, context)
+                        result = await self._execute_tool(
+                            block.name, block.input, context, incident_id=incident_id
+                        )
                     record_tool_call(block.name, result, _AGENT_TOOL_NAMES)
                     scrubbed_result = sanitize_untrusted(scrub_value(result))
                     output_injection = detect_prompt_injection(result)
@@ -1767,7 +1769,9 @@ class DevOpsAgent:
             record_tool_call(name, result, _AGENT_TOOL_NAMES)
             return result
 
-    async def _execute_tool(self, name: str, inputs: dict, context: dict) -> dict:
+    async def _execute_tool(
+        self, name: str, inputs: dict, context: dict, incident_id: Optional[str] = None
+    ) -> dict:
         """Route tool calls to the appropriate handler."""
         blocked = check_emergency_stop_for_tool(name)
         if blocked:
@@ -2207,6 +2211,7 @@ class DevOpsAgent:
                     resolved=inputs.get("resolved", False),
                     requires_approval=inputs.get("requires_approval", False),
                     approval_command=inputs.get("approval_command"),
+                    incident_id=incident_id,
                 )
                 return {"sent": True}
 
