@@ -34,7 +34,7 @@ _SHELL_AFTER_PIPE = re.compile(r"(?i)\s*(ba)?sh\b")
 
 
 def _pipes_download_to_shell(command: str) -> bool:
-    """``curl ... | sh`` / ``| bash`` on one line, checked in linear time.
+    """A ``curl`` download piped into ``sh`` or ``bash`` on one line, checked in linear time.
 
     This used to be the regex ``\\bcurl\\s+[^\\n]*\\|\\s*(ba)?sh\\b``. Searched over the
     command, ``[^\\n]*`` rescans the rest of the line for every ``curl`` it meets, which
