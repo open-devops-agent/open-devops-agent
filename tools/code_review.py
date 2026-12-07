@@ -18,6 +18,7 @@ import httpx
 import structlog
 
 from tools.safety import emergency_stop_block, is_emergency_stop_active
+from tools.url_utils import host_is, self_hosted, url_host
 
 log = structlog.get_logger()
 
@@ -1208,14 +1209,19 @@ def scan_diff_heuristics(diff: str) -> list[dict]:
 
 
 def detect_platform_from_url(url: str) -> str:
-    lowered = (url or "").lower()
-    if "github.com" in lowered or "github." in lowered:
+    """SCM platform for a change URL, decided by its hostname (never a substring of the URL).
+
+    Only picks which configured API to call: requests always go to GITHUB_API_URL,
+    GITLAB_URL, BITBUCKET_API_URL or dev.azure.com, never to the URL's own host.
+    """
+    host = url_host(url)
+    if host_is(host, "github.com") or self_hosted(host, "github", "github.com"):
         return "github"
-    if "gitlab." in lowered:
+    if host_is(host, "gitlab.com") or self_hosted(host, "gitlab", "gitlab.com"):
         return "gitlab"
-    if "bitbucket.org" in lowered or "bitbucket." in lowered:
+    if host_is(host, "bitbucket.org") or self_hosted(host, "bitbucket", "bitbucket.org"):
         return "bitbucket"
-    if "dev.azure.com" in lowered or "visualstudio.com" in lowered:
+    if host_is(host, "dev.azure.com", "visualstudio.com"):
         return "azure_devops"
     return "git"
 
