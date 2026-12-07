@@ -30,7 +30,7 @@ _BLOCKED = re.compile(
     r">\s*/dev/sd|chmod\s+-R\s+777)"
 )
 _CURL = re.compile(r"(?i)\bcurl\s+")
-_SHELL_AFTER_PIPE = re.compile(r"(?i)\s*(ba)?sh\b")
+_SHELL_WORD = re.compile(r"(?i)(ba)?sh\b")
 
 
 def _pipes_download_to_shell(command: str) -> bool:
@@ -50,11 +50,15 @@ def _pipes_download_to_shell(command: str) -> bool:
         line_end = len(command) if line_end < 0 else line_end
         pipe = command.find("|", rest_start, line_end)
         while pipe >= 0:
-            if _SHELL_AFTER_PIPE.match(command, pipe + 1):
+            word = pipe + 1
+            while word < len(command) and command[word].isspace():
+                word += 1  # each whitespace run after a pipe is walked once
+            if _SHELL_WORD.match(command, word):
                 return True
             pipe = command.find("|", pipe + 1, line_end)
         checked_through = line_end
     return False
+
 
 _EXEC_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _EXEC_UNIT = re.compile(r"[A-Za-z0-9_.@:-]{1,128}")
