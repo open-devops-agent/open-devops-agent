@@ -2,6 +2,7 @@
 Issue type classifier — maps alert names and labels to issue types.
 Supports multiple CI/CD platforms, cloud providers, and ArgoCD.
 """
+from tools.url_utils import host_is, self_hosted, url_host
 
 
 def classify_issue(alertname: str, labels: dict) -> str:
@@ -224,9 +225,10 @@ def get_cicd_platform(labels: dict, context: dict) -> str:
     
     # Check repo or job URL
     repo_url = context.get("repo", "") or labels.get("repo_url", "")
-    if "github.com" in repo_url:
+    host = url_host(repo_url) if isinstance(repo_url, str) else ""
+    if host_is(host, "github.com") or self_hosted(host, "github", "github.com"):
         return "github"
-    elif "gitlab" in repo_url:
+    elif host_is(host, "gitlab.com") or self_hosted(host, "gitlab", "gitlab.com"):
         return "gitlab"
     if "bamboo" in repo_url or labels.get("plan_key") or context.get("plan_key"):
         return "bamboo"

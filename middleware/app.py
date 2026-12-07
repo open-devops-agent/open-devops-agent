@@ -27,8 +27,38 @@ log = structlog.get_logger()
 
 _BLOCKED = re.compile(
     r"(?i)(\brm\s+-rf\b|\bmkfs\b|\bdd\s+if=|\bshutdown\b|\breboot\b|"
-    r"\bcurl\s+[^\n]*\|\s*(ba)?sh\b|>\s*/dev/sd|chmod\s+-R\s+777)"
+    r">\s*/dev/sd|chmod\s+-R\s+777)"
 )
+_CURL = re.compile(r"(?i)\bcurl\s+")
+_SHELL_WORD = re.compile(r"(?i)(ba)?sh\b")
+
+
+def _pipes_download_to_shell(command: str) -> bool:
+    """A ``curl`` download piped into ``sh`` or ``bash`` on one line, checked in linear time.
+
+    This used to be the regex ``\\bcurl\\s+[^\\n]*\\|\\s*(ba)?sh\\b``. Searched over the
+    command, ``[^\\n]*`` rescans the rest of the line for every ``curl`` it meets, which
+    is quadratic in a line of repeated ``curl`` words (CodeQL py/polynomial-redos). Here
+    each line is scanned once, from its first ``curl``, for a pipe followed by a shell.
+    """
+    checked_through = -1
+    for match in _CURL.finditer(command):
+        if match.end() <= checked_through:
+            continue  # an earlier curl already scanned the rest of this line
+        rest_start = match.end()
+        line_end = command.find("\n", rest_start)
+        line_end = len(command) if line_end < 0 else line_end
+        pipe = command.find("|", rest_start, line_end)
+        while pipe >= 0:
+            word = pipe + 1
+            while word < len(command) and command[word].isspace():
+                word += 1  # each whitespace run after a pipe is walked once
+            if _SHELL_WORD.match(command, word):
+                return True
+            pipe = command.find("|", pipe + 1, line_end)
+        checked_through = line_end
+    return False
+
 
 _EXEC_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _EXEC_UNIT = re.compile(r"[A-Za-z0-9_.@:-]{1,128}")
@@ -474,6 +504,7 @@ def _command_allowed(command: str, arguments: list[str]) -> bool:
         not cmd
         or not arguments
         or _BLOCKED.search(cmd)
+        or _pipes_download_to_shell(cmd)
         or _has_disallowed_exec_flags(arguments)
         or has_control_character
     ):
