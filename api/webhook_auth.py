@@ -78,12 +78,13 @@ def verify_webhook_auth(
     payload: bytes,
     signature: Optional[str] = None,
     static_token: Optional[str] = None,
+    timestamp: Optional[str] = None,
 ) -> bool:
     """Accept HMAC signature or a static token (GitLab Secret token, bearer token)."""
     secret = get_webhook_secret()
     if not secret:
         return True
-    if signature and verify_hmac_sha256_signature(payload, signature, secret):
+    if signature and verify_signed_payload(payload, signature, secret, timestamp):
         return True
     if static_token and verify_static_webhook_token(static_token, secret):
         return True
@@ -126,3 +127,91 @@ def verify_slack_signature(
         secret.encode(), basestring.encode(), hashlib.sha256
     ).hexdigest()
     return _signatures_equal(expected, signature)
+
+
+# ─── Timestamped signatures and delivery ids (#194) ───────────────────────────
+
+DEFAULT_TIMESTAMP_AGE_SEC = 300
+
+
+def timestamp_age_sec() -> int:
+    """How old a signed webhook may be, from ``WEBHOOK_TIMESTAMP_AGE_SEC``.
+
+    Bounded like the delivery TTL: a negative window would reject every request
+    in a way that reads like a signature failure, so it is clamped to 0, which
+    refuses them outright instead of pretending the secret is wrong.
+    """
+    try:
+        return max(
+            0, int(os.getenv("WEBHOOK_TIMESTAMP_AGE_SEC", str(DEFAULT_TIMESTAMP_AGE_SEC)))
+        )
+    except ValueError:
+        return DEFAULT_TIMESTAMP_AGE_SEC
+
+
+def timestamp_required() -> bool:
+    """Whether a signed webhook must also carry ``X-Webhook-Timestamp`` (#194).
+
+    Off by default so existing senders keep working. When on, a request whose
+    signature covers only the body is refused: that signature never expires.
+    """
+    value = os.getenv("WEBHOOK_REQUIRE_TIMESTAMP", "false").strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
+def signature_basestring(timestamp: str, payload: bytes) -> bytes:
+    """The bytes a timestamped signature covers: ``"{timestamp}.{body}"``.
+
+    Same scheme Stripe and Slack use. The body stays bytes so a payload that is
+    not UTF-8 still has a signature we can compute and compare byte for byte.
+    """
+    return f"{timestamp}.".encode() + payload
+
+
+def verify_timestamped_signature(
+    payload: bytes,
+    timestamp: Optional[str],
+    signature: Optional[str],
+    secret: str,
+    max_age_seconds: Optional[int] = None,
+) -> bool:
+    """Verify HMAC over ``"{timestamp}.{body}"``, refusing a stale timestamp.
+
+    The window is what makes a captured request stop being useful, so the age is
+    checked before the signature: an old request is rejected even when it is
+    signed correctly. ``max_age_seconds`` defaults to ``WEBHOOK_TIMESTAMP_AGE_SEC``
+    at call time, so an operator who sets it is actually obeyed.
+    """
+    if not secret or not signature or not timestamp:
+        return False
+    try:
+        sent = int(timestamp)
+    except (TypeError, ValueError):
+        return False
+    window = timestamp_age_sec() if max_age_seconds is None else max(0, max_age_seconds)
+    if abs(time.time() - sent) > window:
+        return False
+    expected = "sha256=" + hmac.new(
+        secret.encode(), signature_basestring(str(sent), payload), hashlib.sha256
+    ).hexdigest()
+    return _signatures_equal(expected, signature)
+
+
+def verify_signed_payload(
+    payload: bytes,
+    signature: Optional[str],
+    secret: str,
+    timestamp: Optional[str] = None,
+) -> bool:
+    """HMAC over the body, or over ``timestamp.body`` when a timestamp is sent.
+
+    With ``WEBHOOK_REQUIRE_TIMESTAMP`` on, an untimestamped request is refused
+    here rather than further up, so every caller gets the same answer.
+    """
+    if not secret or not signature:
+        return False
+    if timestamp:
+        return verify_timestamped_signature(payload, timestamp, signature, secret)
+    if timestamp_required():
+        return False
+    return verify_hmac_sha256_signature(payload, signature, secret)

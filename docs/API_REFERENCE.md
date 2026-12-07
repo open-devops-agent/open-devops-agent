@@ -70,6 +70,57 @@ curl -X POST http://localhost:8000/webhook/manual \
 - When `WEBHOOK_SECRET` is unset or empty, signature verification is skipped entirely and unsigned
   requests are accepted. Leave it unset only for local testing.
 
+### Timestamped signatures and delivery replay
+
+A signature over the body alone stays valid forever, so one captured request can be replayed
+indefinitely and each replay queues another incident. Both mechanisms below are optional, and
+neither changes the request a sender already makes.
+
+**Timestamped signature.** Send `X-Webhook-Timestamp` (unix seconds) and sign
+`{timestamp}.{body}` instead of the body:
+
+```bash
+TS=$(date +%s)
+SIG="sha256=$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
+
+curl -X POST http://localhost:8000/webhook/manual \
+  -H "Content-Type: application/json" \
+  -H "X-Webhook-Timestamp: $TS" \
+  -H "X-Hub-Signature-256: $SIG" \
+  -d "$BODY"
+```
+
+- A timestamp more than `WEBHOOK_TIMESTAMP_AGE_SEC` (default `300`) from the server clock, in
+  either direction, is refused with **401** `{"detail": "Invalid signature"}`.
+- The two schemes cannot be mixed: a body-only signature sent with an `X-Webhook-Timestamp`
+  header does not match, and so does a timestamped signature sent without the header. That is
+  what stops a timestamped signature from being downgraded back to a body signature.
+- Set `WEBHOOK_REQUIRE_TIMESTAMP=true` to refuse body-only signatures outright. Leave it false
+  while senders that cannot send the header are still in place.
+- `/slack/action` is unaffected: it already signs `v0:{timestamp}:{body}`.
+
+**Delivery-ID dedupe.** A sender that sends a delivery id has it remembered for
+`WEBHOOK_DELIVERY_TTL_SEC` (default `86400`; `0` disables the check):
+
+| Endpoint | Header |
+|---|---|
+| `/webhook/github` | `X-GitHub-Delivery` |
+| `/webhook/gitlab` | `X-Gitlab-Event-UUID` |
+| `/webhook/bitbucket` | `X-Request-UUID` |
+
+A repeat is answered **200** `{"status": "duplicate", "source": "...", "delivery_id": "..."}`
+and is not queued. The check runs **after** authentication, so a forged replay still gets **401**
+and cannot mark an id as seen.
+
+- `/webhook/manual` has no delivery id, so its signature itself is what is remembered, and only
+  for `WEBHOOK_TIMESTAMP_AGE_SEC`. Without a timestamp that means the same signed request is
+  handled once within the window rather than for a day.
+- A sender that sends no delivery id is handled every time. Dropping those would break more than
+  it protects.
+- The ledger is keyed per organisation: the same delivery id from two orgs is two deliveries.
+- Where the ledger lives is the same storage as alert dedupe, so a multi-worker deployment that
+  already shares that storage shares this.
+
 ### Per-org webhook secrets (multi-tenant)
 
 With one shared `WEBHOOK_SECRET`, anyone holding it can queue incidents for **any** org by setting
