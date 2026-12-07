@@ -61,7 +61,7 @@ from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
 from services.org_docs import OrgDocs
-from services.escalation import EscalationService, parse_queue_timestamp
+from services.escalation import EscalationDecision, EscalationService, parse_queue_timestamp
 from services.org_config import CredentialValidationError, OrgConfig
 from services.org_context import org_agent_credentials, org_credentials
 from services.pii_scrubber import scrub_dict, scrub_text
@@ -1264,9 +1264,58 @@ async def slack_action(
         )
 
     elif action_id == "reject_action":
-        org_id = os.getenv("ORG_ID", "default")
-        _record_slack_decision(org_id, "PENDING", "rejected", actor_id, actor_name, None)
-        return JSONResponse({"text": f"❌ Rejected by <@{actor_id}>. Incident escalated to on-call."})
+        try:
+            rejection = json.loads(value)
+            org_id = rejection["org_id"]
+            incident_id = rejection["incident_id"]
+            if not all(
+                isinstance(item, str) and item.strip() for item in (org_id, incident_id)
+            ):
+                raise ValueError("Missing rejection organisation or incident")
+            encoded_cmd = rejection.get("command")
+            cmd = (
+                base64.b64decode(encoded_cmd, validate=True).decode()
+                if encoded_cmd
+                else None
+            )
+            if cmd is not None and not cmd.strip():
+                cmd = None
+        except (ValueError, TypeError, KeyError, binascii.Error):
+            # A rejection is a verdict on one organisation's incident. Without
+            # that context there is nothing to record it against, and guessing
+            # the tenant is how it ended up in the wrong one (#192).
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid rejection; request a new approval with organisation context",
+            ) from None
+        approvers = _slack_approvers(org_id)
+        if approvers and actor_id not in approvers:
+            _record_slack_decision(org_id, incident_id, "denied", actor_id, actor_name, cmd)
+            return JSONResponse(
+                {
+                    "response_type": "ephemeral",
+                    "replace_original": False,
+                    "text": (
+                        f"⛔ <@{actor_id}> is not an approver for this organization; nothing was escalated. "
+                        "Ask someone listed in SLACK_APPROVER_IDS."
+                    ),
+                }
+            )
+        _record_slack_decision(org_id, incident_id, "rejected", actor_id, actor_name, cmd)
+        if _escalation_ready():
+            background_tasks.add_task(
+                _escalate_rejection, org_id, incident_id, actor_id, actor_name, cmd
+            )
+            text = (
+                f"❌ Rejected by <@{actor_id}>. Escalating {incident_id} "
+                f"of {org_id} to on-call."
+            )
+        else:
+            text = (
+                f"❌ Rejected by <@{actor_id}>. Recorded against {incident_id} of "
+                f"{org_id}; no escalation channel is configured, so nobody was paged."
+            )
+        return JSONResponse({"text": text})
 
     return JSONResponse({"text": "Unknown action"})
 
@@ -1283,6 +1332,59 @@ def late_approval_note(org_id: str, command: str) -> str:
     if age < LATE_APPROVAL_SECONDS:
         return ""
     return f" (requested {format_duration(age)} ago; check it is still needed)"
+
+def _escalation_ready() -> bool:
+    """Whether ``escalate`` would actually reach someone.
+
+    The reply must not promise a page that no channel can deliver: with no
+    channels configured ``escalate`` returns ``{"escalated": False}`` without
+    sending anything.
+    """
+    return bool(getattr(escalation_service, "enabled", False)) and bool(
+        getattr(escalation_service, "channels", None)
+    )
+
+
+async def _escalate_rejection(
+    org_id: str,
+    incident_id: str,
+    actor_id: str,
+    actor_name: str,
+    command: Optional[str],
+) -> None:
+    """Page on-call about a rejected approval.
+
+    Runs after the reply, because Slack allows an action three seconds and the
+    notifiers talk to the network. A failure here is logged and swallowed: the
+    rejection is already recorded, and losing the page must not undo it.
+    """
+    who = actor_name or actor_id or "an unknown user"
+    detail = scrub_text(command) if command else ""
+    decision = EscalationDecision(
+        should_escalate=True,
+        reasons=["approval_rejected"],
+        priority="high",
+        summary=f"[DevOps Agent] Approval rejected by {who} — {incident_id}",
+        description=(
+            f"{who} rejected an approval request for incident {incident_id} "
+            f"in organisation {org_id}."
+            + (
+                f"\n\nRejected command:\n```\n{detail}\n```"
+                if detail
+                else "\n\nThe rejected request carried no command."
+            )
+        ),
+    )
+    try:
+        async with org_agent_credentials(org_id, agent, escalation_service):
+            await escalation_service.escalate(decision, incident_id, org_id)
+    except Exception as exc:  # a failed page must never undo a recorded decision
+        log.error(
+            "Slack rejection escalation failed",
+            org_id=org_id,
+            incident_id=incident_id,
+            error=str(exc),
+        )
 
 
 def _slack_approvers(org_id: str) -> set:
