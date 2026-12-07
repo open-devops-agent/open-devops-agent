@@ -6,6 +6,7 @@ Durable queue + cloud storage for audit, logs, checkpoints, and org docs.
 import asyncio
 import base64
 import binascii
+import functools
 import hashlib
 import hmac
 import inspect
@@ -14,6 +15,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -39,6 +41,8 @@ from api.webhook_auth import (
     get_webhook_secret,
     slack_auth_disabled,
     verify_hmac_sha256_signature,
+    timestamp_age_sec,
+    verify_signed_payload,
     verify_slack_signature,
     verify_static_webhook_token,
     verify_webhook_auth,
@@ -50,14 +54,21 @@ from services.background_lock import (
     release_background_worker_lock,
 )
 from services.alert_dedupe import AlertDeduper
+from services.webhook_replay import DeliveryLedger
 from services.incident_queue import QUEUE_PENDING, QUEUE_PROCESSING, IncidentQueue
 from services import metrics
-from services.approval_store import reference_expiry
+from services.approval_store import (
+    LATE_APPROVAL_SECONDS,
+    ApprovalExpiryNotices,
+    format_duration,
+    format_utc,
+    reference_expiry,
+)
 from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
 from services.org_docs import OrgDocs
-from services.escalation import EscalationService, parse_queue_timestamp
+from services.escalation import EscalationDecision, EscalationService, parse_queue_timestamp
 from services.org_config import CredentialValidationError, OrgConfig
 from services.org_context import org_agent_credentials, org_credentials
 from services.pii_scrubber import scrub_dict, scrub_text
@@ -73,6 +84,7 @@ agent = DevOpsAgent()
 notifier = SlackNotifier()
 incident_queue = IncidentQueue()
 alert_deduper = AlertDeduper()
+delivery_ledger = DeliveryLedger()
 incident_store = IncidentStore()
 org_docs = OrgDocs()
 org_config = OrgConfig()
@@ -273,7 +285,9 @@ async def run_containment_reminders() -> int:
     for org_id in _retention_org_ids():
         try:
             with org_credentials(org_id):
-                sent += await remind_expired_blocks(incident_store.storage, SlackNotifier(), org_id)
+                notifier = SlackNotifier()
+                sent += await remind_expired_blocks(incident_store.storage, notifier, org_id)
+                sent += await ApprovalExpiryNotices().remind(notifier, org_id)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -462,6 +476,7 @@ def _require_webhook_auth(
     signature: Optional[str] = None,
     static_token: Optional[str] = None,
     claimed_org: Optional[str] = None,
+    timestamp: Optional[str] = None,
 ) -> Optional[str]:
     """Authenticate a webhook. Returns the org it is bound to, or None for the platform secret.
 
@@ -471,7 +486,7 @@ def _require_webhook_auth(
     if claimed_org:
         org_secret = _org_webhook_secret(claimed_org)
         if org_secret:
-            if (signature and verify_hmac_sha256_signature(body, signature, org_secret)) or (
+            if (signature and verify_signed_payload(body, signature, org_secret, timestamp)) or (
                 static_token and verify_static_webhook_token(static_token, org_secret)
             ):
                 return claimed_org
@@ -537,6 +552,57 @@ def _authorize_webhook_org(bound_org: Optional[str], target_org: str) -> None:
 async def _enqueue_webhook_incident(bound_org: Optional[str], context: dict, **kwargs) -> str:
     _authorize_webhook_org(bound_org, _org_id(context))
     return await enqueue_incident(context, **kwargs)
+
+
+_current_claim: ContextVar[Optional[dict]] = ContextVar("webhook_claim", default=None)
+
+
+def _release_claim_on_failure(handler):
+    """Hand a delivery id back to its sender when the handler raises (#194).
+
+    The claim is taken before the body runs. Without releasing it, a storage
+    error or a failing enqueue leaves the sender's automatic redelivery —
+    same delivery id — answered ``duplicate`` for the whole window, and the
+    event is lost.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await handler(*args, **kwargs)
+        except Exception:
+            marker = _current_claim.get()
+            if marker:
+                delivery_ledger.release(marker)
+            raise
+
+    return wrapper
+
+def _duplicate_delivery(
+    bound_org: Optional[str],
+    claimed_org: Optional[str],
+    source: str,
+    delivery_id: Optional[str],
+    ttl: Optional[int] = None,
+) -> Optional[JSONResponse]:
+    """A 200 for a delivery already handled inside the window (#194).
+
+    Senders that send a delivery id are recognised by it; the ones that only
+    sign the request are recognised by the signature, which is remembered for
+    the timestamp window rather than the delivery TTL.
+    """
+    _current_claim.set(None)
+    if not delivery_id:
+        return None
+    org = bound_org or claimed_org or os.getenv("ORG_ID", "default")
+    fresh, marker = delivery_ledger.claim(org, source, delivery_id, ttl)
+    _current_claim.set(marker if fresh else None)
+    if fresh:
+        return None
+    return JSONResponse(
+        {"status": "duplicate", "source": source, "delivery_id": marker.get("delivery_id", delivery_id)},
+        status_code=200,
+    )
 
 
 # ─── Routes ───────────────────────────────────────────────────────────────────
@@ -633,7 +699,8 @@ async def get_audit(
     org = org_id or os.getenv("ORG_ID", "default")
     require_org_access(org, authorization, min_role="viewer")
     events = incident_store.list_audit(org, limit=limit)
-    return {"org_id": org, "events": events, "total": len(events)}
+    actions = incident_store.list_approved_actions(org, limit=limit)
+    return {"org_id": org, "events": events, "total": len(events), "actions_applied": actions}
 
 
 class DocUploadBody(BaseModel):
@@ -791,16 +858,24 @@ def _parse_json_body(body: Union[bytes, str]) -> Dict[str, Any]:
 
 
 @app.post("/webhook/github")
+@_release_claim_on_failure
 async def github_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
     x_github_event: str = Header(None),
     x_hub_signature_256: str = Header(None),
     x_org_id: str = Header(None, alias="X-Org-ID"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+    x_github_delivery: str = Header(None, alias="X-GitHub-Delivery"),
 ):
     body = await request.body()
 
-    bound_org = _require_webhook_auth(body, x_hub_signature_256, claimed_org=x_org_id)
+    bound_org = _require_webhook_auth(
+        body, x_hub_signature_256, claimed_org=x_org_id, timestamp=x_webhook_timestamp
+    )
+    duplicate = _duplicate_delivery(bound_org, x_org_id, "github", x_github_delivery)
+    if duplicate is not None:
+        return duplicate
 
     payload = _parse_json_body(body)
 
@@ -900,6 +975,7 @@ async def alertmanager_webhook(
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
     authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     """Alertmanager alerts. Auth: HMAC signature or `Authorization: Bearer <WEBHOOK_SECRET>`."""
     body = await request.body()
@@ -908,6 +984,7 @@ async def alertmanager_webhook(
         signature=x_hub_signature_256 or x_webhook_signature,
         static_token=bearer_token(authorization),
         claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
 
     payload = _parse_json_body(body)
@@ -933,6 +1010,7 @@ async def grafana_webhook(
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
     authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     """Grafana Alerting webhook contact point.
 
@@ -945,6 +1023,7 @@ async def grafana_webhook(
         signature=x_hub_signature_256 or x_webhook_signature,
         static_token=bearer_token(authorization),
         claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
 
     payload = _parse_json_body(body)
@@ -972,6 +1051,7 @@ async def grafana_webhook(
 
 
 @app.post("/webhook/gitlab")
+@_release_claim_on_failure
 async def gitlab_webhook(
     request: Request,
     x_org_id: str = Header(None, alias="X-Org-ID"),
@@ -979,6 +1059,8 @@ async def gitlab_webhook(
     x_gitlab_token: str = Header(None, alias="X-Gitlab-Token"),
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+    x_gitlab_event_uuid: str = Header(None, alias="X-Gitlab-Event-UUID"),
 ):
     """GitLab pipeline failures and merge-request events for code review."""
     body = await request.body()
@@ -987,7 +1069,12 @@ async def gitlab_webhook(
         signature=x_hub_signature_256 or x_webhook_signature,
         static_token=x_gitlab_token,
         claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
+    duplicate = _duplicate_delivery(bound_org, x_org_id, "gitlab", x_gitlab_event_uuid)
+    if duplicate is not None:
+        return duplicate
+
     payload = _parse_json_body(body)
     event = (x_gitlab_event or payload.get("object_kind") or "").lower()
 
@@ -1038,6 +1125,7 @@ async def gitlab_webhook(
 
 
 @app.post("/webhook/bitbucket")
+@_release_claim_on_failure
 async def bitbucket_webhook(
     request: Request,
     x_org_id: str = Header(None, alias="X-Org-ID"),
@@ -1045,12 +1133,21 @@ async def bitbucket_webhook(
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
     x_hub_signature: str = Header(None, alias="X-Hub-Signature"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+    x_request_uuid: str = Header(None, alias="X-Request-UUID"),
 ):
     """Bitbucket Cloud pull-request events for code review."""
     body = await request.body()
     bound_org = _require_webhook_auth(
-        body, x_hub_signature_256 or x_webhook_signature or x_hub_signature, claimed_org=x_org_id
+        body,
+        x_hub_signature_256 or x_webhook_signature or x_hub_signature,
+        claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
     )
+    duplicate = _duplicate_delivery(bound_org, x_org_id, "bitbucket", x_request_uuid)
+    if duplicate is not None:
+        return duplicate
+
     payload = _parse_json_body(body)
     event = (x_event_key or "").lower()
     if event in ("pullrequest:created", "pullrequest:updated"):
@@ -1107,6 +1204,7 @@ async def pagerduty_webhook(
     x_org_id: str = Header(None, alias="X-Org-ID"),
     x_pagerduty_signature: str = Header(None, alias="X-PagerDuty-Signature"),
     authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     """PagerDuty V3 webhook subscription: triggered or reopened incidents become agent incidents (#17).
 
@@ -1129,7 +1227,12 @@ async def pagerduty_webhook(
     elif platform_secret and not get_webhook_secret():
         raise HTTPException(status_code=401, detail="PagerDuty signature required")
     else:
-        bound_org = _require_webhook_auth(body, static_token=bearer_token(authorization), claimed_org=x_org_id)
+        bound_org = _require_webhook_auth(
+            body,
+            static_token=bearer_token(authorization),
+            claimed_org=x_org_id,
+            timestamp=x_webhook_timestamp,
+        )
 
     payload = _parse_json_body(body)
     event = payload.get("event") or {}
@@ -1177,18 +1280,33 @@ async def pagerduty_webhook(
 
 
 @app.post("/webhook/manual")
+@_release_claim_on_failure
 async def manual_trigger(
     request: Request,
     x_org_id: str = Header(None, alias="X-Org-ID"),
     x_hub_signature_256: str = Header(None),
     x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
 ):
     body = await request.body()
     context = _parse_json_body(body)
     claimed = x_org_id or (context.get("org_id") if isinstance(context, dict) else None)
     bound_org = _require_webhook_auth(
-        body, x_hub_signature_256 or x_webhook_signature, claimed_org=claimed if isinstance(claimed, str) else None
+        body,
+        x_hub_signature_256 or x_webhook_signature,
+        claimed_org=claimed if isinstance(claimed, str) else None,
+        timestamp=x_webhook_timestamp,
     )
+
+    duplicate = _duplicate_delivery(
+        bound_org,
+        claimed if isinstance(claimed, str) else None,
+        "manual-signature",
+        x_hub_signature_256 or x_webhook_signature,
+        ttl=timestamp_age_sec(),
+    )
+    if duplicate is not None:
+        return duplicate
 
     if "type" not in context:
         raise HTTPException(status_code=400, detail="'type' field required")
@@ -1279,27 +1397,150 @@ async def slack_action(
         expires_at = reference_expiry(cmd)
         if expires_at is not None and time.time() >= expires_at:
             _record_slack_decision(org_id, incident_id, "expired", actor_id, actor_name, cmd)
-            expired_at = datetime.fromtimestamp(expires_at, timezone.utc).strftime("%H:%M UTC on %Y-%m-%d")
             return JSONResponse(
                 {
                     "response_type": "ephemeral",
                     "replace_original": False,
                     "text": (
-                        f"⌛ This approval expired at {expired_at}; nothing was run. "
+                        f"⌛ This approval expired at {format_utc(expires_at)}; nothing was run. "
                         "Ask the agent to request it again."
                     ),
                 }
             )
         _record_slack_decision(org_id, incident_id, "approved", actor_id, actor_name, cmd)
-        background_tasks.add_task(agent.execute_approved_action, incident_id, cmd, org_id=org_id)
-        return JSONResponse({"text": f"✅ Approved by <@{actor_id}>. Executing: `{cmd}`"})
+        background_tasks.add_task(
+            agent.execute_approved_action,
+            incident_id,
+            cmd,
+            org_id=org_id,
+            approved_by={"slack_user_id": actor_id, "slack_user_name": actor_name},
+        )
+        return JSONResponse(
+            {"text": f"✅ Approved by <@{actor_id}>{late_approval_note(org_id, cmd)}. Executing: `{cmd}`"}
+        )
 
     elif action_id == "reject_action":
-        org_id = os.getenv("ORG_ID", "default")
-        _record_slack_decision(org_id, "PENDING", "rejected", actor_id, actor_name, None)
-        return JSONResponse({"text": f"❌ Rejected by <@{actor_id}>. Incident escalated to on-call."})
+        try:
+            rejection = json.loads(value)
+            org_id = rejection["org_id"]
+            incident_id = rejection["incident_id"]
+            if not all(
+                isinstance(item, str) and item.strip() for item in (org_id, incident_id)
+            ):
+                raise ValueError("Missing rejection organisation or incident")
+            encoded_cmd = rejection.get("command")
+            cmd = (
+                base64.b64decode(encoded_cmd, validate=True).decode()
+                if encoded_cmd
+                else None
+            )
+            if cmd is not None and not cmd.strip():
+                cmd = None
+        except (ValueError, TypeError, KeyError, binascii.Error):
+            # A rejection is a verdict on one organisation's incident. Without
+            # that context there is nothing to record it against, and guessing
+            # the tenant is how it ended up in the wrong one (#192).
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid rejection; request a new approval with organisation context",
+            ) from None
+        approvers = _slack_approvers(org_id)
+        if approvers and actor_id not in approvers:
+            _record_slack_decision(org_id, incident_id, "denied", actor_id, actor_name, cmd)
+            return JSONResponse(
+                {
+                    "response_type": "ephemeral",
+                    "replace_original": False,
+                    "text": (
+                        f"⛔ <@{actor_id}> is not an approver for this organization; nothing was escalated. "
+                        "Ask someone listed in SLACK_APPROVER_IDS."
+                    ),
+                }
+            )
+        _record_slack_decision(org_id, incident_id, "rejected", actor_id, actor_name, cmd)
+        if _escalation_ready():
+            background_tasks.add_task(
+                _escalate_rejection, org_id, incident_id, actor_id, actor_name, cmd
+            )
+            text = (
+                f"❌ Rejected by <@{actor_id}>. Escalating {incident_id} "
+                f"of {org_id} to on-call."
+            )
+        else:
+            text = (
+                f"❌ Rejected by <@{actor_id}>. Recorded against {incident_id} of "
+                f"{org_id}; no escalation channel is configured, so nobody was paged."
+            )
+        return JSONResponse({"text": text})
 
     return JSONResponse({"text": "Unknown action"})
+
+
+def late_approval_note(org_id: str, command: str) -> str:
+    try:
+        requested_at = ApprovalExpiryNotices().requested_at(command, org_id)
+    except Exception as exc:
+        log.warning("approval_age_lookup_failed", error=str(exc))
+        return ""
+    if requested_at is None:
+        return ""
+    age = time.time() - requested_at
+    if age < LATE_APPROVAL_SECONDS:
+        return ""
+    return f" (requested {format_duration(age)} ago; check it is still needed)"
+
+def _escalation_ready() -> bool:
+    """Whether ``escalate`` would actually reach someone.
+
+    The reply must not promise a page that no channel can deliver: with no
+    channels configured ``escalate`` returns ``{"escalated": False}`` without
+    sending anything.
+    """
+    return bool(getattr(escalation_service, "enabled", False)) and bool(
+        getattr(escalation_service, "channels", None)
+    )
+
+
+async def _escalate_rejection(
+    org_id: str,
+    incident_id: str,
+    actor_id: str,
+    actor_name: str,
+    command: Optional[str],
+) -> None:
+    """Page on-call about a rejected approval.
+
+    Runs after the reply, because Slack allows an action three seconds and the
+    notifiers talk to the network. A failure here is logged and swallowed: the
+    rejection is already recorded, and losing the page must not undo it.
+    """
+    who = actor_name or actor_id or "an unknown user"
+    detail = scrub_text(command) if command else ""
+    decision = EscalationDecision(
+        should_escalate=True,
+        reasons=["approval_rejected"],
+        priority="high",
+        summary=f"[DevOps Agent] Approval rejected by {who} — {incident_id}",
+        description=(
+            f"{who} rejected an approval request for incident {incident_id} "
+            f"in organisation {org_id}."
+            + (
+                f"\n\nRejected command:\n```\n{detail}\n```"
+                if detail
+                else "\n\nThe rejected request carried no command."
+            )
+        ),
+    )
+    try:
+        async with org_agent_credentials(org_id, agent, escalation_service):
+            await escalation_service.escalate(decision, incident_id, org_id)
+    except Exception as exc:  # a failed page must never undo a recorded decision
+        log.error(
+            "Slack rejection escalation failed",
+            org_id=org_id,
+            incident_id=incident_id,
+            error=str(exc),
+        )
 
 
 def _slack_approvers(org_id: str) -> set:

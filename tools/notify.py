@@ -4,11 +4,18 @@ Sends rich incident summaries and interactive approval buttons to Slack.
 """
 import json
 import os
+import time
 from typing import Optional
 
 import httpx
 import structlog
 
+from services.approval_store import (
+    ApprovalExpiryNotices,
+    format_duration,
+    format_utc,
+    reference_expiry,
+)
 from services.pii_scrubber import scrub_text
 from services.org_context import current_org_id
 
@@ -38,6 +45,7 @@ class SlackNotifier:
         resolved: bool = False,
         requires_approval: bool = False,
         approval_command: Optional[str] = None,
+        incident_id: Optional[str] = None,
     ):
         if not self._webhook_url():
             log.warning("SLACK_WEBHOOK_URL not set — skipping notification")
@@ -76,7 +84,7 @@ class SlackNotifier:
                         "value": json.dumps(
                             {
                                 "org_id": current_org_id(),
-                                "incident_id": "PENDING",
+                                "incident_id": incident_id or "PENDING",
                                 "command": encoded,
                             }
                         ),
@@ -86,7 +94,13 @@ class SlackNotifier:
                         "text": {"type": "plain_text", "text": "❌ Reject"},
                         "style": "danger",
                         "action_id": "reject_action",
-                        "value": "reject",
+                        "value": json.dumps(
+                            {
+                                "org_id": current_org_id(),
+                                "incident_id": incident_id or "PENDING",
+                                "command": encoded,
+                            }
+                        ),
                     },
                 ],
             })
@@ -94,9 +108,24 @@ class SlackNotifier:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*Pending command:*\n```{approval_command}```",
+                    "text": f"*Pending command:*\n```{scrub_text(approval_command)}```",
                 },
             })
+            expires_at = reference_expiry(approval_command)
+            if expires_at is not None:
+                blocks.append({
+                    "type": "context",
+                    "elements": [
+                        {
+                            "type": "mrkdwn",
+                            "text": (
+                                f"⌛ Expires at {format_utc(expires_at)} "
+                                f"(in {format_duration(expires_at - int(time.time()))}). "
+                                "The channel is told if nobody answers by then."
+                            ),
+                        }
+                    ],
+                })
 
         payload = {"blocks": blocks}
 
@@ -105,13 +134,27 @@ class SlackNotifier:
                 await client.post(self._webhook_url(), json=payload)
             except Exception as e:
                 log.error("Slack notification failed", error=str(e))
+                return
 
-    async def send_approval_request(self, description: str, command: str, encoded: str):
+        if requires_approval and reference_expiry(approval_command) is not None:
+            try:
+                ApprovalExpiryNotices().track(approval_command, message)
+            except Exception as e:
+                log.warning("approval_expiry_tracking_failed", error=str(e))
+
+    async def send_approval_request(
+        self,
+        description: str,
+        command: str,
+        encoded: str,
+        incident_id: Optional[str] = None,
+    ):
         await self.send_message(
             f"*Action requires approval:*\n{description}\n\n```{command}```",
             severity="warning",
             requires_approval=True,
             approval_command=command,
+            incident_id=incident_id,
         )
 
     async def send_resolution(self, incident_id: str, result: dict):

@@ -462,7 +462,7 @@ route:
 ### Minimum Requirements
 
 **For All Platforms:**
-- Python 3.9+
+- Python 3.10+
 - 2GB RAM
 - Network access to monitored systems
 

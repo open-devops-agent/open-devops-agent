@@ -127,11 +127,10 @@ This agent follows **strict safety principles**:
 - Emergency stop capability
 - **Database access optional (disabled by default)** — protects sensitive data
 
-**Not built yet (do not claim as product features):**
-- **Credentials encrypted at rest** — org credentials are stored as plaintext JSON; `#60` is still open. `ENCRYPT_CREDENTIALS` is documented but unused.
-- **Rate limiting on all endpoints** — not implemented in the API (only sketched in architecture docs); `#64` still covers rate limiting (auth fail-closed advanced separately).
-- **IP whitelisting** — not in the API; filter at your load balancer / network edge.
-- **RBAC enforcement** — overstated if described as full product RBAC. Bearer admin/org tokens exist; there is **no** role model (admin/viewer/approver). Kubernetes RBAC is for cluster access only, not agent product roles.
+**Good to know before you rely on these controls:**
+- **Off by default.** Credential encryption (`ENCRYPT_CREDENTIALS=true` plus `CREDENTIALS_MASTER_KEY`), rate limiting (`RATE_LIMIT_ENABLED`) and the IP allowlist (`ALLOWED_IPS`) must be switched on.
+- **Rate limiting is per process.** With several workers or hosts, also rate-limit at the load balancer.
+- **Roles are token-based.** `API_ORG_TOKENS` maps tokens to an org and a role (admin > approver > viewer), and every management route enforces a minimum role. There are no user accounts or SSO; Kubernetes RBAC only governs cluster access.
 
 **Read [SECURITY_GUARANTEES.md](https://github.com/open-devops-agent/open-devops-agent/blob/main/SECURITY_GUARANTEES.md) for complete details.**
 
@@ -774,7 +773,7 @@ Events: Workflow runs
 #### PagerDuty
 
 PagerDuty supports outgoing incident creation when configured with `PAGERDUTY_ENABLED=true`, `PAGERDUTY_TOKEN`, `PAGERDUTY_SERVICE_ID`, and `PAGERDUTY_FROM_EMAIL`.
-Incoming PagerDuty webhooks are not implemented; `/webhook/pagerduty` is not registered.
+Incoming PagerDuty alerts arrive at `POST /webhook/pagerduty` (V3 webhook subscription, signed with `PAGERDUTY_WEBHOOK_SECRET`); triggered and reopened incidents become agent incidents. See [PagerDuty ingress](https://github.com/open-devops-agent/open-devops-agent/blob/main/docs/PLATFORM_SUPPORT.md#pagerduty-ingress).
 
 ---
 

@@ -35,7 +35,7 @@ We are committed to providing a welcoming and inspiring community for all. Pleas
 
 ### Prerequisites
 
-- Python 3.9 or higher
+- Python 3.10 or higher
 - Git
 - Basic understanding of DevOps concepts
 - Familiarity with async Python and FastAPI (for API contributions)
@@ -532,6 +532,33 @@ Fixes #(issue number)
 2. **Code Review**: At least one maintainer approval required
 3. **Testing**: Changes tested in development environment
 4. **Merge**: Squash and merge (unless commit history is valuable)
+
+### Supply-chain checks
+
+This agent runs commands on production systems, so every pull request is checked for
+code that could compromise users or the project:
+
+- **PR Guard** ([scripts/pr_guard.py](scripts/pr_guard.py)) scans what your PR adds and
+  fails on:
+  - binaries, archives, pickles or compiled files (images and fonts for docs are fine);
+  - symlinks;
+  - install or start-up hooks (`setup.py`, `sitecustomize.py`, `*.pth`);
+  - `exec`/`eval` of decoded data, and long encoded blobs;
+  - `curl … | sh`-style downloads;
+  - invisible Unicode (bidi or zero-width characters);
+  - `pull_request_target`/`workflow_run` triggers, or PR text interpolated into a workflow `run:` step.
+
+  Changes to CI, packaging, Dockerfiles and the executor/auth code are flagged for closer review.
+  Attack strings used as test data in `tests/` or in docs only produce a warning.
+  Run it yourself with `python scripts/pr_guard.py --base origin/main`.
+- **Gitleaks**, **CodeQL**, **bandit**, **pip-audit** (against the hashed lock files) and
+  **Trivy** (against the built images) must pass.
+- Paths listed in [.github/CODEOWNERS](.github/CODEOWNERS) need a maintainer's review.
+  New dependencies go through `requirements.txt` and `scripts/lock.sh`, never straight into a
+  Dockerfile.
+- GitHub Actions are pinned to full commit SHAs; keep the `# vX.Y.Z` comment when you add one.
+
+If a check flags something legitimate, say so in the PR and a maintainer will review it.
 
 ---
 

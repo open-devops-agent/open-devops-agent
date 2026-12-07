@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import uuid4
 
@@ -24,6 +25,10 @@ APPROVAL_LAYOUT = "v3"
 LEGACY_APPROVAL_LAYOUT = "v2"
 APPROVALS_PER_WINDOW = 256
 MAX_APPROVAL_RECORD_BYTES = 256 * 1024
+APPROVAL_EXPIRY_CATEGORY = "approval_expiry"
+EXPIRY_NOTICE_SUMMARY_CHARS = 300
+EXPIRY_NOTICE_RETENTION_SECONDS = 7 * 86400
+LATE_APPROVAL_SECONDS = 900
 
 
 def bounded_ttl(value, default: int = APPROVAL_TTL_SECONDS) -> int:
@@ -43,13 +48,108 @@ def containment_approval_ttl() -> int:
     return bounded_ttl(os.getenv("CONTAINMENT_APPROVAL_TTL_SECONDS", default), default)
 
 
-def reference_expiry(reference: str) -> Optional[int]:
+def reference_identifier(reference: str) -> Optional[str]:
     if not isinstance(reference, str) or not reference.startswith(APPROVAL_REFERENCE_PREFIX):
         return None
     identifier = reference[len(APPROVAL_REFERENCE_PREFIX) :].split(" ", 1)[0]
     if not re.fullmatch(r"[0-9a-f]{32}", identifier):
         return None
-    return int(identifier[:8], 16)
+    return identifier
+
+
+def reference_expiry(reference: str) -> Optional[int]:
+    identifier = reference_identifier(reference)
+    return None if identifier is None else int(identifier[:8], 16)
+
+
+def format_utc(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%H:%M UTC on %Y-%m-%d")
+
+
+def format_duration(seconds: float) -> str:
+    minutes = max(0, int(seconds)) // 60
+    hours, minutes = divmod(minutes, 60)
+    if hours and minutes:
+        return f"{hours}h {minutes}m"
+    if hours:
+        return f"{hours}h"
+    return f"{minutes}m"
+
+
+def notice_summary(message: str) -> str:
+    summary = str(message or "").split("```", 1)[0].strip()
+    if len(summary) > EXPIRY_NOTICE_SUMMARY_CHARS:
+        summary = summary[: EXPIRY_NOTICE_SUMMARY_CHARS - 1].rstrip() + "…"
+    return summary
+
+
+class ApprovalExpiryNotices:
+    def __init__(self, storage: Optional[StorageProvider] = None):
+        self.storage = storage or factory.get_storage()
+
+    def key(self, org_id: str, identifier: str) -> str:
+        return f"{self.storage.org_prefix(org_id, APPROVAL_EXPIRY_CATEGORY)}/{identifier}.json"
+
+    def track(self, reference: str, message: str) -> bool:
+        identifier = reference_identifier(reference)
+        if identifier is None:
+            return False
+        org_id = current_org_id()
+        self.storage.put_json(
+            self.key(org_id, identifier),
+            {
+                "org_id": org_id,
+                "reference": reference,
+                "summary": notice_summary(message),
+                "requested_at": int(time.time()),
+                "expires_at": int(identifier[:8], 16),
+            },
+        )
+        return True
+
+    def requested_at(self, reference: str, org_id: Optional[str] = None) -> Optional[int]:
+        identifier = reference_identifier(reference)
+        if identifier is None:
+            return None
+        record = self.storage.get_json(self.key(org_id or current_org_id(), identifier))
+        if not isinstance(record, dict) or record.get("reference") != reference:
+            return None
+        requested_at = record.get("requested_at")
+        return requested_at if isinstance(requested_at, int) else None
+
+    def forget(self, reference: str) -> None:
+        identifier = reference_identifier(reference)
+        if identifier is not None:
+            self.storage.delete(self.key(current_org_id(), identifier))
+
+    async def remind(self, notifier, org_id: str, now: Optional[float] = None) -> int:
+        now = time.time() if now is None else now
+        sent = 0
+        for key in self.storage.list_keys(self.storage.org_prefix(org_id, APPROVAL_EXPIRY_CATEGORY)):
+            record = self.storage.get_json(key)
+            if not isinstance(record, dict):
+                continue
+            expires_at = record.get("expires_at")
+            if not isinstance(expires_at, int):
+                self.storage.delete(key)
+                continue
+            if record.get("reminded_at"):
+                if now - expires_at > EXPIRY_NOTICE_RETENTION_SECONDS:
+                    self.storage.delete(key)
+                continue
+            if expires_at > now:
+                continue
+            summary = record.get("summary") or "An approval request"
+            await notifier.send_message(
+                f"⌛ This approval expired unanswered at {format_utc(expires_at)}; nothing was run.\n"
+                f"{summary}\n"
+                "Ask the agent to request it again if it is still needed.",
+                severity="warning",
+            )
+            record["reminded_at"] = int(now)
+            self.storage.put_json(key, record)
+            sent += 1
+        return sent
 
 
 class CommandApprovalStore:
@@ -321,6 +421,7 @@ class CommandApprovalStore:
         command = record.get("command")
         if not isinstance(command, str) or not command:
             return None
+        ApprovalExpiryNotices(self.storage).forget(reference)
         if not self._consume_existing(key, record):
             return None
         # A caller may have paused across expiry before consuming the payload.

@@ -98,7 +98,9 @@ def backend(request, monkeypatch):
 
             def head_object(self, *, Bucket, Key):
                 if not objects.exists(Key):
-                    raise ConditionalConflict()
+                    missing = ConditionalConflict()
+                    missing.response = {"Error": {"Code": "404"}}
+                    raise missing
 
             def delete_object(self, *, Bucket, Key):
                 remove(Key)

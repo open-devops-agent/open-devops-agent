@@ -1365,7 +1365,9 @@ class DevOpsAgent:
                         log.warning("Tool refused by incident policy", tool=block.name, policy=blocked["policy"])
                         result = blocked
                     else:
-                        result = await self._execute_tool(block.name, block.input, context)
+                        result = await self._execute_tool(
+                            block.name, block.input, context, incident_id=incident_id
+                        )
                     record_tool_call(block.name, result, _AGENT_TOOL_NAMES)
                     scrubbed_result = sanitize_untrusted(scrub_value(result))
                     output_injection = detect_prompt_injection(result)
@@ -1452,13 +1454,35 @@ class DevOpsAgent:
         raise last_error  # type: ignore[misc]
 
     async def execute_approved_action(
-        self, incident_id: str, command: str, org_id: Optional[str] = None
+        self,
+        incident_id: str,
+        command: str,
+        org_id: Optional[str] = None,
+        approved_by: Optional[dict] = None,
     ):
-        """Execute a command that was approved via Slack."""
+        """Execute a command that was approved via Slack, and record what happened (#207).
+
+        The Slack decision record says who approved; this record says what then ran in
+        production: outcome, exit code, scrubbed output and timing. It is written for
+        success, failure, a block and an executor error alike.
+        """
         org_id = org_id or os.getenv("ORG_ID", "default")
         async with org_agent_credentials(org_id, self):
             log.info("Executing approved action", incident_id=incident_id, command=command)
-            result = await self.executor.run(command)
+            started = datetime.now(timezone.utc)
+            clock = time.monotonic()
+            result: dict = {}
+            error: Optional[BaseException] = None
+            try:
+                result = await self.executor.run(command)
+            except Exception as exc:
+                error = exc
+                raise
+            finally:
+                self._record_approved_action(
+                    org_id, incident_id, command, approved_by, result, error,
+                    started, time.monotonic() - clock,
+                )
             if result.get("emergency_stop"):
                 await self.notifier.send_message(
                     f"🛑 Emergency stop active — approved action blocked for `{incident_id}`:\n```{command}```"
@@ -1467,6 +1491,56 @@ class DevOpsAgent:
             status = "✅ Approved action executed" if result.get("success") else "❌ Approved action failed"
             await self.notifier.send_message(
                 f"{status} for `{incident_id}`:\n```{command}```\nResult: {scrub_text(result.get('stdout', ''))}"
+            )
+
+    def _record_approved_action(
+        self,
+        org_id: str,
+        incident_id: str,
+        reference: str,
+        approved_by: Optional[dict],
+        result: dict,
+        error: Optional[BaseException],
+        started: datetime,
+        duration: float,
+    ) -> None:
+        """Save the outcome of an approved action to the incident's logs (scrubbed by save_log)."""
+        if error is not None:
+            outcome = "error"
+        elif result.get("emergency_stop"):
+            outcome = "emergency_stop"
+        elif result.get("blocked"):
+            outcome = "blocked"
+        else:
+            outcome = "succeeded" if result.get("success") else "failed"
+        finished = datetime.now(timezone.utc)
+        record = {
+            "event": "approved_action",
+            "org_id": org_id,
+            "incident_id": incident_id,
+            "reference": reference,
+            "command": result.get("command") or reference,
+            "approved_by": approved_by or {},
+            "outcome": outcome,
+            "success": outcome == "succeeded",
+            "returncode": result.get("returncode"),
+            "stdout": result.get("stdout", ""),
+            "stderr": result.get("stderr", ""),
+            "message": str(error) if error is not None else result.get("message", ""),
+            "started_at": started.isoformat(),
+            "finished_at": finished.isoformat(),
+            "duration_seconds": round(duration, 3),
+        }
+        try:
+            self.incident_store.save_log(
+                org_id,
+                incident_id,
+                f"approved-action-{started.strftime('%Y%m%dT%H%M%S%f')}.json",
+                record,
+            )
+        except Exception as exc:  # the audit write must never hide the action's own result
+            log.error(
+                "Could not record approved action", org_id=org_id, incident_id=incident_id, error=str(exc)
             )
 
     async def _collect_context(self, context: dict) -> dict:
@@ -1695,7 +1769,9 @@ class DevOpsAgent:
             record_tool_call(name, result, _AGENT_TOOL_NAMES)
             return result
 
-    async def _execute_tool(self, name: str, inputs: dict, context: dict) -> dict:
+    async def _execute_tool(
+        self, name: str, inputs: dict, context: dict, incident_id: Optional[str] = None
+    ) -> dict:
         """Route tool calls to the appropriate handler."""
         blocked = check_emergency_stop_for_tool(name)
         if blocked:
@@ -2135,6 +2211,7 @@ class DevOpsAgent:
                     resolved=inputs.get("resolved", False),
                     requires_approval=inputs.get("requires_approval", False),
                     approval_command=inputs.get("approval_command"),
+                    incident_id=incident_id,
                 )
                 return {"sent": True}
 
