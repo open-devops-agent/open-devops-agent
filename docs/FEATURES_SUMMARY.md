@@ -274,7 +274,7 @@ GET /health          # liveness, no token
 GET /status          # viewer token
 {
   "status": "ok",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "auto_apply": "false",
   "emergency_stop": false,
   "storage_provider": "memory",
