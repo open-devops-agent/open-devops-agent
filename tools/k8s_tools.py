@@ -27,10 +27,20 @@ class K8sTools:
         self.executor = SafeExecutor()
 
     def _check_namespace(self, namespace: str) -> Optional[dict]:
+        # The platform list is fixed at start-up; the org list is read per call so
+        # each org's ALLOWED_NAMESPACES applies (#262). A namespace must pass both.
+        org_allowed = {
+            ns.strip() for ns in os.getenv("ALLOWED_NAMESPACES", "default").split(",") if ns.strip()
+        }
         if ALLOWED_NAMESPACES and namespace not in ALLOWED_NAMESPACES:
             return {
                 "blocked": True,
                 "error": f"Namespace '{namespace}' not in ALLOWED_NAMESPACES: {ALLOWED_NAMESPACES}",
+            }
+        if org_allowed and namespace not in org_allowed:
+            return {
+                "blocked": True,
+                "error": f"Namespace '{namespace}' not in ALLOWED_NAMESPACES: {org_allowed}",
             }
         return None
 
