@@ -70,7 +70,7 @@ from services.escalation import EscalationDecision, EscalationService, parse_que
 from services.org_config import CredentialValidationError, OrgConfig
 from services.org_context import org_agent_credentials, org_credentials
 from services.pii_scrubber import scrub_dict, scrub_text
-from tools.containment import remind_expired_blocks
+from tools.containment import prune_prechecks, remind_expired_blocks
 from tools.notify import SlackNotifier
 from tools.safety import is_emergency_stop_active
 
@@ -286,6 +286,7 @@ async def run_containment_reminders() -> int:
                 notifier = SlackNotifier()
                 sent += await remind_expired_blocks(incident_store.storage, notifier, org_id)
                 sent += await ApprovalExpiryNotices().remind(notifier, org_id)
+                prune_prechecks(incident_store.storage, org_id)
         except asyncio.CancelledError:
             raise
         except Exception as e:
