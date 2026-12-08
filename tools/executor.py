@@ -7,6 +7,7 @@ import asyncio
 import base64
 import os
 import re
+import shlex
 import signal
 from typing import List, Optional, Tuple
 
@@ -120,9 +121,112 @@ def reads_secret_values(command: str) -> bool:
 
 # Shell features that make a command more than one command.
 _SUBSTITUTION_OR_REDIRECT = re.compile(r"`|\$\(|<|>")
-_COMMAND_SEPARATOR = re.compile(r"&&|\|\||;|\n")
-# Read-only filters allowed after a pipe from a safe command.
-PIPE_FILTERS = ("grep", "egrep", "head", "tail", "wc", "sort", "uniq", "cut", "jq", "less", "column")
+# A lone "&" runs the command before it in the background and starts the next
+# one, so it separates commands just like ";" does.
+_COMMAND_SEPARATOR = re.compile(r"&&|\|\||;|\n|\r|&")
+
+
+class _Filter:
+    """How a read-only filter may be called after a pipe.
+
+    ``values``: options that take the next token as their value. ``forbidden``:
+    options that read or write files, or run programs. ``positional``: how many
+    non-option arguments are allowed (a grep pattern, a jq program); any more are
+    file names. An option we don't know is treated as a flag, so a value after it
+    counts as a file name and the stage needs approval.
+    """
+
+    def __init__(self, values=(), forbidden=(), positional=0, numeric=False, two_values=()):
+        self.values = frozenset(values)
+        self.forbidden = frozenset(forbidden)
+        self.positional = positional
+        self.numeric = numeric  # head -20 / tail -50
+        self.two_values = frozenset(two_values)  # jq --arg name value
+
+
+_GREP = _Filter(
+    values=("-e", "-m", "-A", "-B", "-C", "--regexp", "--max-count", "--after-context",
+            "--before-context", "--context", "--label", "--color", "--colour"),
+    forbidden=("-f", "-r", "-R", "-d", "-D", "--file", "--recursive", "--dereference-recursive",
+               "--directories", "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from"),
+    positional=1,
+)
+_HEAD_TAIL = _Filter(values=("-n", "-c", "--lines", "--bytes"), numeric=True)
+# Read-only filters allowed after a pipe from a safe command. They read stdin and
+# write stdout only: file arguments, output files and helper programs need approval.
+PIPE_FILTERS = {
+    "grep": _GREP,
+    "egrep": _GREP,
+    "head": _HEAD_TAIL,
+    "tail": _HEAD_TAIL,
+    "wc": _Filter(forbidden=("--files0-from",)),
+    "sort": _Filter(
+        values=("-k", "-t", "-S", "--key", "--field-separator", "--buffer-size", "--parallel"),
+        forbidden=("-o", "-T", "--output", "--temporary-directory", "--compress-program",
+                   "--files0-from", "--random-source"),
+    ),
+    "uniq": _Filter(values=("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars")),
+    "cut": _Filter(values=("-d", "-f", "-c", "-b", "--delimiter", "--fields", "--characters",
+                           "--bytes", "--output-delimiter")),
+    "jq": _Filter(
+        values=("--indent",),
+        two_values=("--arg", "--argjson"),
+        forbidden=("-f", "-L", "--from-file", "--rawfile", "--slurpfile", "--args", "--jsonargs"),
+        positional=1,
+    ),
+    "column": _Filter(values=("-s", "-c", "-o", "--separator", "--output-separator", "--output-width")),
+}
+
+
+def _filter_is_read_only(stage: str) -> bool:
+    """True when a pipe stage is a known filter that only reads stdin and writes stdout."""
+    try:
+        tokens = shlex.split(stage)
+    except ValueError:
+        return False
+    if not tokens or tokens[0].lower() not in PIPE_FILTERS:
+        return False
+    spec = PIPE_FILTERS[tokens[0].lower()]
+    positional = spec.positional
+    args = iter(tokens[1:])
+    for token in args:
+        if token == "--":
+            return sum(1 for _ in args) <= positional
+        if token.startswith("--"):
+            name = token.split("=", 1)[0]
+            known = name in spec.values or name in spec.two_values
+            # GNU tools accept unambiguous prefixes: "sort --out=x" is --output. An exact
+            # known option ("jq --arg") is itself, not a prefix of a forbidden one.
+            if name in spec.forbidden or (
+                not known and any(option.startswith(name) for option in spec.forbidden if option.startswith("--"))
+            ):
+                return False
+            if "=" not in token:
+                if name in spec.values:
+                    next(args, None)
+                elif name in spec.two_values:
+                    next(args, None)
+                    next(args, None)
+            continue
+        if token.startswith("-") and len(token) > 1:
+            if spec.numeric and token[1:].isdigit():
+                continue
+            for index, char in enumerate(token[1:], start=1):
+                option = "-" + char
+                if option in spec.forbidden:
+                    return False
+                if option in spec.values:
+                    if index == len(token) - 1:
+                        next(args, None)  # value is the next token
+                    if option == "-e":
+                        positional = 0  # the pattern came from -e
+                    break  # the rest of the token is the value
+            continue
+        positional -= 1
+        if positional < 0:
+            return False  # a file name: the filter would read it
+    return True
+
 
 _RANK = {"safe": 0, "allowed": 1, "requires_approval": 2, "blocked": 3}
 
@@ -189,11 +293,11 @@ class SafeExecutor:
             return "requires_approval"
 
         worst = "safe"
-        for part in _COMMAND_SEPARATOR.split(cmd):
-            part = part.strip()
-            if not part:
+        for original in _COMMAND_SEPARATOR.split(command.strip()):
+            original = original.strip()
+            if not original:
                 continue
-            level = self._classify_pipeline(part)
+            level = self._classify_pipeline(original)
             if _RANK[level] > _RANK[worst]:
                 worst = level
         return worst
@@ -212,11 +316,11 @@ class SafeExecutor:
         return "requires_approval"
 
     def _classify_pipeline(self, part: str) -> str:
+        """``part`` keeps its case: filter options such as grep -A and -a differ only by case."""
         stages = [stage.strip() for stage in part.split("|")]
-        level = self._classify_single(stages[0])
+        level = self._classify_single(stages[0].lower())
         for stage in stages[1:]:
-            name = stage.split()[0] if stage.split() else ""
-            if name not in PIPE_FILTERS:
+            if not _filter_is_read_only(stage):
                 return "requires_approval"
         return level
 
