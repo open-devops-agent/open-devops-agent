@@ -135,6 +135,11 @@ Every request:
    (`SLACK_APPROVER_IDS`), and records who approved. This happens whatever `AUTO_APPLY` says.
    The button stays usable for `CONTAINMENT_APPROVAL_TTL_SECONDS` (unset = `APPROVAL_TTL_SECONDS`).
 4. **Records** the action with its reverse command (`containment-<action>.json`).
+5. **Re-checks the target when approved** (`isolate_pod`, `cordon_node`). Before the change runs, a
+   read-only `kubectl get` checks that the pod still exists and is not `Succeeded` or `Failed`, or that
+   the node still exists and is not already cordoned. If not, the change is skipped, the approval is
+   spent, the outcome is recorded as `skipped` and Slack says why. If the check itself fails (cluster
+   unreachable, kubectl missing), the approved change runs as before.
 
 `dry_run=true` returns the exact change without saving evidence or asking for approval.
 

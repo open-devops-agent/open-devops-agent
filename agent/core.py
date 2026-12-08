@@ -45,6 +45,7 @@ from collectors.gcp import GCPCollector
 from collectors.azure import AzureCollector
 from collectors.server import ServerCollector
 from collectors.security_scanner import SecurityScanner
+from tools.containment import stale_containment_reason
 from tools.executor import SafeExecutor
 from tools.safety import MUTATING_AGENT_TOOLS, check_emergency_stop_for_tool
 from tools.k8s_tools import K8sTools
@@ -1471,6 +1472,12 @@ class DevOpsAgent:
             log.info("Executing approved action", incident_id=incident_id, command=command)
             started = datetime.now(timezone.utc)
             clock = time.monotonic()
+            stale = await self._stale_containment(org_id, command)
+            if stale:
+                await self._skip_stale_containment(
+                    org_id, incident_id, command, approved_by, stale, started, time.monotonic() - clock
+                )
+                return
             result: dict = {}
             error: Optional[BaseException] = None
             try:
@@ -1493,6 +1500,37 @@ class DevOpsAgent:
                 f"{status} for `{incident_id}`:\n```{command}```\nResult: {scrub_text(result.get('stdout', ''))}"
             )
 
+    async def _stale_containment(self, org_id: str, command: str) -> Optional[str]:
+        try:
+            storage = self.incident_store.storage
+        except AttributeError:
+            return None
+        return await stale_containment_reason(self.executor, storage, org_id, command)
+
+    async def _skip_stale_containment(
+        self,
+        org_id: str,
+        incident_id: str,
+        command: str,
+        approved_by: Optional[dict],
+        reason: str,
+        started: datetime,
+        duration: float,
+    ) -> None:
+        try:
+            CommandApprovalStore().resolve(command)
+        except RuntimeError as exc:
+            log.warning("stale_containment_reference_not_spent", error=str(exc))
+        message = f"{reason}; the approved containment was not run."
+        self._record_approved_action(
+            org_id, incident_id, command, approved_by,
+            {"skipped": True, "success": False, "message": message},
+            None, started, duration,
+        )
+        await self.notifier.send_message(
+            f"⏭️ Approved containment skipped for `{incident_id}`: {message} Nothing changed.\n```{command}```"
+        )
+
     def _record_approved_action(
         self,
         org_id: str,
@@ -1509,6 +1547,8 @@ class DevOpsAgent:
             outcome = "error"
         elif result.get("emergency_stop"):
             outcome = "emergency_stop"
+        elif result.get("skipped"):
+            outcome = "skipped"
         elif result.get("blocked"):
             outcome = "blocked"
         else:

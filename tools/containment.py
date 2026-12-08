@@ -30,7 +30,12 @@ from uuid import uuid4
 
 import structlog
 
-from services.approval_store import CommandApprovalStore, containment_approval_ttl
+from services.approval_store import (
+    CommandApprovalStore,
+    containment_approval_ttl,
+    reference_expiry,
+    reference_identifier,
+)
 from services.org_context import current_org_id
 from tools.safety import emergency_stop_block, is_emergency_stop_active
 
@@ -45,6 +50,8 @@ _RESOURCE_ID = re.compile(r"^[A-Za-z0-9._:/-]{1,256}$")
 _LABEL = "devops-agent/quarantine"
 
 MAX_BLOCK_HOURS = 24 * 30
+PRECHECK_CATEGORY = "containment_precheck"
+POD_PHASES_GONE = ("Succeeded", "Failed")
 # Evidence is stored, not sent to the model, so keep it whole (#206).
 EVIDENCE_TIMEOUT_SEC = int(os.getenv("EVIDENCE_TIMEOUT_SEC", "180"))
 EVIDENCE_MAX_OUTPUT_CHARS = int(os.getenv("EVIDENCE_MAX_OUTPUT_CHARS", "1000000"))
@@ -146,6 +153,7 @@ class ContainmentTools:
         dry_run: bool,
         extra: Optional[dict] = None,
         expires_at: Optional[str] = None,
+        precheck: Optional[dict] = None,
     ) -> dict:
         if is_emergency_stop_active():
             return emergency_stop_block(f"Agent emergency stop is active. `{action}` is disabled.")
@@ -172,6 +180,8 @@ class ContainmentTools:
             )
         except (RuntimeError, ValueError) as exc:
             return {"success": False, "blocked": True, "error": f"Could not request approval: {exc}", **proposal}
+        if precheck and self.incident_store is not None:
+            save_precheck(self.incident_store.storage, current_org_id(), reference, precheck)
         encoded = base64.b64encode(reference.encode()).decode()
         if self.notifier is not None:
             text = (
@@ -242,6 +252,11 @@ class ContainmentTools:
                 "events": f"kubectl get events -n {q_ns} --field-selector involvedObject.name={q_pod}",
             },
             dry_run=dry_run,
+            precheck={
+                "kind": "pod",
+                "target": f"Pod `{ns}/{name}`",
+                "command": f"kubectl get pod {q_pod} -n {q_ns} -o {shlex.quote('jsonpath={.status.phase}')}",
+            },
             extra={
                 "target": {"namespace": ns, "pod": name},
                 "network_policy": policy_name,
@@ -266,6 +281,11 @@ class ContainmentTools:
                 "pods": f"kubectl get pods -A -o wide --field-selector spec.nodeName={q}",
             },
             dry_run=dry_run,
+            precheck={
+                "kind": "node",
+                "target": f"Node `{name}`",
+                "command": f"kubectl get node {q} -o {shlex.quote('jsonpath={.spec.unschedulable}')}",
+            },
             extra={"target": {"node": name}},
         )
 
@@ -427,3 +447,70 @@ async def remind_expired_blocks(storage, notifier, org_id: str, now: Optional[da
         storage.put_json(key, record)
         sent += 1
     return sent
+
+
+def precheck_key(storage, org_id: str, reference: str) -> Optional[str]:
+    identifier = reference_identifier(reference)
+    if identifier is None:
+        return None
+    return storage.org_prefix(org_id, PRECHECK_CATEGORY, f"{identifier}.json")
+
+
+def save_precheck(storage, org_id: str, reference: str, precheck: dict) -> None:
+    key = precheck_key(storage, org_id, reference)
+    if key is None:
+        return
+    try:
+        storage.put_json(key, {**precheck, "reference": reference, "expires_at": reference_expiry(reference)})
+    except Exception as exc:
+        log.warning("containment_precheck_not_saved", error=str(exc))
+
+
+def precheck_verdict(kind: str, result: dict) -> Optional[str]:
+    output = str(result.get("stdout") or "").strip()
+    if not result.get("success"):
+        errors = " ".join(str(result.get(field) or "") for field in ("stderr", "error", "message"))
+        return "no longer exists" if "NotFound" in errors else None
+    if kind == "pod" and output in POD_PHASES_GONE:
+        return f"is no longer running (phase {output})"
+    if kind == "node" and output == "true":
+        return "is already cordoned"
+    return None
+
+
+async def stale_containment_reason(executor, storage, org_id: str, reference: str) -> Optional[str]:
+    key = precheck_key(storage, org_id, reference)
+    if key is None:
+        return None
+    try:
+        record = storage.get_json(key)
+    except Exception as exc:
+        log.warning("containment_precheck_unreadable", error=str(exc))
+        return None
+    if not isinstance(record, dict) or record.get("reference") != reference:
+        return None
+    storage.delete(key)
+    command = record.get("command")
+    if not isinstance(command, str) or not command:
+        return None
+    try:
+        result = await executor.run(command)
+    except Exception as exc:
+        log.warning("containment_precheck_failed", error=str(exc))
+        return None
+    verdict = precheck_verdict(str(record.get("kind") or ""), result or {})
+    if verdict is None:
+        return None
+    return f"{record.get('target') or 'The target'} {verdict}"
+
+
+def prune_prechecks(storage, org_id: str, now: Optional[float] = None) -> int:
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    removed = 0
+    for key in storage.list_keys(storage.org_prefix(org_id, PRECHECK_CATEGORY)):
+        record = storage.get_json(key)
+        expires_at = record.get("expires_at") if isinstance(record, dict) else None
+        if not isinstance(expires_at, int) or expires_at <= now:
+            storage.delete(key)
+            removed += 1
+    return removed
