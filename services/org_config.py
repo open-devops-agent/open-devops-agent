@@ -17,6 +17,7 @@ from uuid import uuid4
 import structlog
 
 from services.credential_crypto import unwrap_from_storage, wrap_for_storage
+from services.org_boundaries import boundary_problems, enforce_boundaries
 from storage.base import StorageProvider
 from storage.factory import get_storage
 
@@ -218,6 +219,11 @@ class OrgConfig:
         }
 
     def _validate(self, org_id: str, filtered: Dict[str, Any]) -> None:
+        # Values that reach outside the org are refused whatever the validation mode:
+        # that setting relaxes shape checks, not tenant isolation.
+        outside = boundary_problems(org_id, filtered)
+        if outside:
+            raise CredentialValidationError(outside)
         mode = validation_mode()
         if mode == "off":
             return
@@ -386,7 +392,8 @@ def resolve_org_credentials(org_id: str, org_config: Optional[OrgConfig] = None)
     Used when a single MCP/webhook process serves one org via env (BYOK in mcp.json).
     """
     org_config = org_config or OrgConfig()
-    stored = org_config.get(org_id)
+    # Stored values were set through the API by the org; the environment is the operator's.
+    stored = enforce_boundaries(org_id, org_config.get(org_id))
     from_env = _env_credentials_for_org(org_id)
     merged = dict(from_env)
     merged.update(stored)
