@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -78,6 +79,77 @@ async def test_cordon_node_saves_a_read_only_precheck(tools):
     record = tools.storage.get_json(precheck_key(tools.storage, "default", result["command"]))
     assert record["kind"] == "node"
     assert record["command"] == "kubectl get node node-7 -o 'jsonpath={.spec.unschedulable}'"
+
+
+GCP_SA = "ci-runner@acme-prod.iam.gserviceaccount.com"
+GCP_KEY = "a" * 40
+GCP_CHECK = f"gcloud iam service-accounts keys list --iam-account {GCP_SA} --format=json"
+
+
+def gcp_keys(*pairs):
+    keys = []
+    for key_id, disabled in pairs:
+        item = {"name": f"projects/acme-prod/serviceAccounts/{GCP_SA}/keys/{key_id}", "keyType": "USER_MANAGED"}
+        if disabled:
+            item["disabled"] = True
+        keys.append(item)
+    return json.dumps(keys)
+
+
+@pytest.mark.asyncio
+async def test_gcp_key_saves_a_read_only_precheck(tools):
+    result = await tools.disable_access_key("INC-2", "gcp", GCP_KEY, GCP_SA)
+    record = tools.storage.get_json(precheck_key(tools.storage, "default", result["command"]))
+    assert record["kind"] == "gcp_key"
+    assert record["key_id"] == GCP_KEY
+    assert record["command"] == GCP_CHECK
+
+
+@pytest.mark.asyncio
+async def test_aws_key_saves_no_precheck(tools):
+    await tools.disable_access_key("INC-2", "aws", "AKIAABCDEFGHIJKLMNOP", "ci-bot")
+    assert tools.storage.list_keys(tools.storage.org_prefix("default", PRECHECK_CATEGORY)) == []
+
+
+@pytest.mark.parametrize(
+    "result, expected",
+    [
+        ({"success": True, "stdout": gcp_keys((GCP_KEY, True))}, "is already disabled"),
+        ({"success": True, "stdout": gcp_keys(("b" * 40, True), (GCP_KEY, False))}, None),
+        ({"success": True, "stdout": gcp_keys(("b" * 40, True))}, None),
+        ({"success": True, "stdout": "[]"}, None),
+        ({"success": True, "stdout": "not json"}, None),
+        ({"success": True, "stdout": "{}"}, None),
+        ({"success": False, "stderr": "NotFound: service account does not exist"}, None),
+    ],
+)
+def test_gcp_key_verdict(result, expected):
+    assert precheck_verdict("gcp_key", result, GCP_KEY) == expected
+
+
+def test_gcp_key_verdict_needs_the_key_id():
+    assert precheck_verdict("gcp_key", {"success": True, "stdout": gcp_keys((GCP_KEY, True))}) is None
+
+
+@pytest.mark.asyncio
+async def test_disabled_gcp_key_names_the_key(storage):
+    reference = retain()
+    precheck = {"kind": "gcp_key", "target": f"GCP key `{GCP_KEY}` of `{GCP_SA}`", "key_id": GCP_KEY,
+                "command": GCP_CHECK}
+    save_precheck(storage, "acme", reference, precheck)
+
+    class Gcloud:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, command, host=None, **limits):
+            self.calls.append(command)
+            return {"success": True, "stdout": gcp_keys((GCP_KEY, True))}
+
+    executor = Gcloud()
+    reason = await stale_containment_reason(executor, storage, "acme", reference)
+    assert reason == f"GCP key `{GCP_KEY}` of `{GCP_SA}` is already disabled"
+    assert executor.calls == [GCP_CHECK]
 
 
 @pytest.mark.asyncio
