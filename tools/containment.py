@@ -327,6 +327,7 @@ class ContainmentTools:
                     "user_policies": f"aws iam list-user-policies --user-name {q_user}",
                 }
                 target = {"provider": "aws", "user": user, "access_key_id": key}
+                precheck = None
             elif provider == "gcp":
                 key = _check(_GCP_KEY_ID, key_id, "GCP service account key ID")
                 sa = _check(_GCP_SA, principal, "service account email")
@@ -335,6 +336,12 @@ class ContainmentTools:
                 reverse = [f"gcloud iam service-accounts keys enable {q_key} --iam-account {q_sa}"]
                 evidence = {"keys": f"gcloud iam service-accounts keys list --iam-account {q_sa}"}
                 target = {"provider": "gcp", "service_account": sa, "key_id": key}
+                precheck = {
+                    "kind": "gcp_key",
+                    "target": f"GCP key `{key}` of `{sa}`",
+                    "key_id": key,
+                    "command": f"gcloud iam service-accounts keys list --iam-account {q_sa} --format=json",
+                }
             else:
                 return {
                     "success": False,
@@ -350,6 +357,7 @@ class ContainmentTools:
             reverse=reverse,
             evidence_commands=evidence,
             dry_run=dry_run,
+            precheck=precheck,
             extra={"target": target},
         )
 
@@ -466,11 +474,30 @@ def save_precheck(storage, org_id: str, reference: str, precheck: dict) -> None:
         log.warning("containment_precheck_not_saved", error=str(exc))
 
 
-def precheck_verdict(kind: str, result: dict) -> Optional[str]:
+def gcp_key_verdict(output: str, key_id: Optional[str]) -> Optional[str]:
+    if not key_id:
+        return None
+    try:
+        keys = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(keys, list):
+        return None
+    for item in keys:
+        if isinstance(item, dict) and str(item.get("name") or "").endswith(f"/keys/{key_id}"):
+            return "is already disabled" if item.get("disabled") is True else None
+    return None
+
+
+def precheck_verdict(kind: str, result: dict, key_id: Optional[str] = None) -> Optional[str]:
     output = str(result.get("stdout") or "").strip()
     if not result.get("success"):
+        if kind not in ("pod", "node"):
+            return None
         errors = " ".join(str(result.get(field) or "") for field in ("stderr", "error", "message"))
         return "no longer exists" if "NotFound" in errors else None
+    if kind == "gcp_key":
+        return gcp_key_verdict(output, key_id)
     if kind == "pod" and output in POD_PHASES_GONE:
         return f"is no longer running (phase {output})"
     if kind == "node" and output == "true":
@@ -498,7 +525,7 @@ async def stale_containment_reason(executor, storage, org_id: str, reference: st
     except Exception as exc:
         log.warning("containment_precheck_failed", error=str(exc))
         return None
-    verdict = precheck_verdict(str(record.get("kind") or ""), result or {})
+    verdict = precheck_verdict(str(record.get("kind") or ""), result or {}, record.get("key_id"))
     if verdict is None:
         return None
     return f"{record.get('target') or 'The target'} {verdict}"
