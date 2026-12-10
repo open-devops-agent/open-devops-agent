@@ -212,7 +212,7 @@ the version in the OpenAPI schema.
 ```json
 {
   "status": "ok",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "auto_apply": "false",
   "emergency_stop": false,
   "storage_provider": "memory",
