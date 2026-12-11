@@ -94,7 +94,7 @@ See [`.env.example`](.env.example).
 | Variable | Required | Meaning |
 |----------|----------|---------|
 | `AGENT_BASE_URL` | yes | Central agent base URL |
-| `AGENT_WEBHOOK_SECRET` | recommended | Same as agent `WEBHOOK_SECRET` |
+| `AGENT_WEBHOOK_SECRET` | yes | Same as agent `WEBHOOK_SECRET`. The agent rejects unsigned webhooks (503 without a secret, 401 with one), so forwarded requests must be signed with it |
 | `MIDDLEWARE_AUTH_TOKEN` | yes | Protects this middleware (required unless `MIDDLEWARE_ALLOW_UNAUTHENTICATED=true`) |
 | `MIDDLEWARE_ALLOW_UNAUTHENTICATED` | no | Set `true` to allow unauthenticated `/forward` when token unset (default `false`) |
 | `MIDDLEWARE_TRUST_CALLER_ORG_ID` | no | Set `true` or comma-separated allowlist to trust caller `X-Org-ID` (default `false`) |

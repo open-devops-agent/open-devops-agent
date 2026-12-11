@@ -40,6 +40,26 @@ def get_webhook_secret() -> str:
     return os.getenv("WEBHOOK_SECRET", "")
 
 
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "false").strip().lower() in ("true", "1", "yes")
+
+
+def webhook_auth_disabled() -> bool:
+    """Explicit opt-out: accept /webhook/* requests while WEBHOOK_SECRET is unset (#64).
+
+    Only applies while no secret is configured; a configured secret is always verified.
+    """
+    return _env_flag("WEBHOOK_AUTH_DISABLED")
+
+
+def slack_auth_disabled() -> bool:
+    """Explicit opt-out: accept /slack/action requests while SLACK_SIGNING_SECRET is unset (#64).
+
+    Only applies while no signing secret is configured; a configured secret is always verified.
+    """
+    return _env_flag("SLACK_AUTH_DISABLED")
+
+
 def verify_webhook_request(payload: bytes, signature: Optional[str]) -> bool:
     """Verify webhook using WEBHOOK_SECRET and X-Hub-Signature-256 / X-Webhook-Signature."""
     secret = get_webhook_secret()
