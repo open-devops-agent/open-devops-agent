@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end API test script for DevOps AI Agent
 # Usage: ./scripts/test_api_flow.sh [base_url] [org_id]
+# Set WEBHOOK_SECRET to the agent's value to sign the webhook request. Without it the
+# request is unsigned, which only an agent with WEBHOOK_AUTH_DISABLED=true accepts.
 set -euo pipefail
 
 BASE_URL="${1:-http://localhost:8000}"
@@ -38,15 +40,18 @@ echo "OK"
 echo ""
 
 echo "4. Trigger manual K8s incident..."
-RESPONSE=$(curl -sf -X POST "$BASE_URL/webhook/manual" \
-  -H "Content-Type: application/json" \
-  -H "X-Org-ID: $ORG_ID" \
-  -d '{
-    "type": "k8s",
-    "namespace": "default",
-    "pod": "api-test-pod",
-    "description": "Automated API test incident"
-  }')
+BODY='{
+  "type": "k8s",
+  "namespace": "default",
+  "pod": "api-test-pod",
+  "description": "Automated API test incident"
+}'
+HEADERS=(-H "Content-Type: application/json" -H "X-Org-ID: $ORG_ID")
+if [ -n "${WEBHOOK_SECRET:-}" ]; then
+  SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
+  HEADERS+=(-H "X-Webhook-Signature: $SIG")
+fi
+RESPONSE=$(curl -sf -X POST "$BASE_URL/webhook/manual" "${HEADERS[@]}" --data-binary "$BODY")
 echo "$RESPONSE" | python3 -m json.tool
 INCIDENT_ID=$(echo "$RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin)['incident_id'])")
 echo "Incident ID: $INCIDENT_ID"

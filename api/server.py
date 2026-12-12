@@ -492,7 +492,7 @@ def _require_webhook_auth(
                 return claimed_org
             raise HTTPException(status_code=401, detail="Invalid signature")
     if get_webhook_secret():
-        if not verify_webhook_auth(body, signature, static_token):
+        if not verify_webhook_auth(body, signature, static_token, timestamp):
             raise HTTPException(status_code=401, detail="Invalid signature")
         return None
     # No secret configured: fail closed unless explicitly opted out (#64).

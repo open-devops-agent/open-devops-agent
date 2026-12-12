@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "devops-ai-agent-api-v1",
     "name": "DevOps AI Agent API",
-    "description": "Complete API collection for the DevOps AI Agent.\n\n## Setup\n1. Import this collection and `DevOps-AI-Agent-Local.postman_environment.json`\n2. Select the environment\n3. Set `baseUrl`, `orgId`, and `ANTHROPIC_API_KEY` in your `.env` on the server\n4. Start the agent: `uvicorn api.server:app --reload --port 8000`\n\n## Org scoping\nMost endpoints use `orgId` (path param or `X-Org-ID` header). Data is stored per org in cloud storage.\n\n## Async processing\nWebhooks return `status: queued`. The background queue worker processes incidents. Poll `/audit` to see results.\n\n## Documentation\nSee `docs/API_REFERENCE.md` and `docs/API_TESTING.md` in the repository.",
+    "description": "Complete API collection for the DevOps AI Agent.\n\n## Setup\n1. Import this collection and `DevOps-AI-Agent-Local.postman_environment.json`\n2. Select the environment\n3. Set `baseUrl`, `orgId`, and `ANTHROPIC_API_KEY` in your `.env` on the server\n4. Set `webhookSecret` to the server's `WEBHOOK_SECRET`: webhook requests are signed with it automatically. Leave it empty only for a local agent with no secret and `WEBHOOK_AUTH_DISABLED=true`\n5. Start the agent: `uvicorn api.server:app --reload --port 8000`\n\n## Org scoping\nMost endpoints use `orgId` (path param or `X-Org-ID` header). Data is stored per org in cloud storage.\n\n## Async processing\nWebhooks return `status: queued`. The background queue worker processes incidents. Poll `/audit` to see results.\n\n## Documentation\nSee `docs/API_REFERENCE.md` and `docs/API_TESTING.md` in the repository.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -10,6 +10,23 @@
     { "key": "orgId", "value": "acme-corp" },
     { "key": "incidentId", "value": "" },
     { "key": "docPath", "value": "runbooks/k8s-oom.md" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "exec": [
+          "// Sign /webhook/* requests with HMAC-SHA256 of the body, as the agent requires.",
+          "const secret = pm.variables.get('webhookSecret');",
+          "if (secret && pm.request.url.getPath().startsWith('/webhook/')) {",
+          "    const body = pm.variables.replaceIn(pm.request.body.raw);",
+          "    const signature = 'sha256=' + CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+          "    pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: signature });",
+          "}"
+        ],
+        "type": "text/javascript"
+      }
+    }
   ],
   "item": [
     {

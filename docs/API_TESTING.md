@@ -46,6 +46,7 @@ STORAGE_PROVIDER=memory
 |----------|---------|-------------|
 | `baseUrl` | `http://localhost:8000` | Agent URL |
 | `orgId` | `acme-corp` | Your organization ID |
+| `webhookSecret` | `change-me-to-random-string` | Signs `/webhook/*` requests; must match the agent's `WEBHOOK_SECRET` |
 | `docPath` | `runbooks/k8s-oom.md` | Doc path for file upload tests |
 | `incidentId` | *(auto-set)* | Set by webhook test scripts |
 
@@ -222,8 +223,9 @@ curl -H "Authorization: Bearer $API_TOKEN" -s -X DELETE http://localhost:8000/or
 Run the included simulation script:
 
 ```bash
-# Start agent first, then:
-python3 scripts/test_api_flow.sh
+# Start agent first. Set WEBHOOK_SECRET to the agent's value to sign the webhook request
+# (omit it if the agent runs with WEBHOOK_AUTH_DISABLED=true), then:
+WEBHOOK_SECRET=your-webhook-secret ./scripts/test_api_flow.sh
 ```
 
 Or use pytest for service-layer tests:

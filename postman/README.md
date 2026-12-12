@@ -14,7 +14,8 @@ Import these files into [Postman](https://www.postman.com/) to test the DevOps A
 1. Start the agent: `uvicorn api.server:app --reload --port 8000`
 2. Postman → **Import** → select both JSON files
 3. Select environment **DevOps AI Agent — Local** (top-right)
-4. Run **End-to-End Test Flow** folder in order
+4. Set `webhookSecret` to the agent's `WEBHOOK_SECRET`
+5. Run **End-to-End Test Flow** folder in order
 
 ## Environment variables
 
@@ -22,8 +23,16 @@ Import these files into [Postman](https://www.postman.com/) to test the DevOps A
 |----------|---------|-------------|
 | `baseUrl` | `http://localhost:8000` | Agent base URL |
 | `orgId` | `acme-corp` | Organization ID for scoped storage |
+| `webhookSecret` | `change-me-to-random-string` | Signs `/webhook/*` requests; must match `WEBHOOK_SECRET` on the agent |
 | `docPath` | `runbooks/k8s-oom.md` | Path for file upload tests |
 | `incidentId` | *(auto)* | Set by webhook test scripts |
+
+Every `/webhook/*` request is signed by a collection-level pre-request script. With an empty
+`webhookSecret` the requests are sent unsigned, which only an agent with no `WEBHOOK_SECRET` and
+`WEBHOOK_AUTH_DISABLED=true` accepts (local development only).
+
+The Slack requests are not signed. They need an agent with no `SLACK_SIGNING_SECRET` and
+`SLACK_AUTH_DISABLED=true` (local development only).
 
 ## Collection structure
 
@@ -63,4 +72,5 @@ Duplicate the environment and update:
 ```
 baseUrl = https://agent.yourcompany.com
 orgId   = your-production-org
+webhookSecret = the agent's WEBHOOK_SECRET
 ```
