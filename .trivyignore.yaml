@@ -3,28 +3,20 @@
 # expires so CI fails again if the underlying fix has not been picked up.
 
 vulnerabilities:
-  # Go dependencies compiled into the kubectl binary. v1.37.2 is the newest
-  # stable kubectl and still links x/net v0.57.0 / x/text v0.40.0; there is no
-  # release with the fixed modules yet. kubectl runs only as a short-lived
-  # client inside the agent (no HTTP/2 server, no untrusted text parsing).
-  # Upgrade KUBECTL_VERSION (and both SHA-256 ARGs) when a patched release ships.
-  - id: CVE-2026-78669
+  # golang.org/x/net compiled into the kubectl binary. v1.38.0 is the newest
+  # stable kubectl (Go 1.27.5, x/net v0.63.0, x/text v0.44.0); these two need
+  # x/net v0.64.0, which no kubectl release links yet. Both are denial of service
+  # from a crafted hostname or server response. Inside the agent, kubectl is a
+  # short-lived client that only talks to the clusters in the operator's own
+  # kubeconfig. Upgrade KUBECTL_VERSION (and both SHA-256 ARGs) when a patched
+  # release ships.
+  - id: CVE-2026-97044
     paths:
       - "usr/local/bin/kubectl"
-    statement: "golang.org/x/net in kubectl v1.37.2; no patched kubectl release yet"
-    expired_at: 2026-12-15
-  - id: CVE-2026-56851
+    statement: "golang.org/x/net v0.63.0 in kubectl v1.38.0 (Unicode hostname conversion DoS; hostnames come from the operator's kubeconfig); no patched kubectl release yet"
+    expired_at: 2027-01-17
+  - id: CVE-2026-97047
     paths:
       - "usr/local/bin/kubectl"
-    statement: "golang.org/x/text in kubectl v1.37.2; no patched kubectl release yet"
-    expired_at: 2026-12-15
-  - id: CVE-2026-78661
-    paths:
-      - "usr/local/bin/kubectl"
-    statement: "golang.org/x/net/html in kubectl v1.37.2 (kubectl does not parse untrusted HTML); no patched kubectl release yet"
-    expired_at: 2026-12-15
-  - id: CVE-2026-97054
-    paths:
-      - "usr/local/bin/kubectl"
-    statement: "Go stdlib net/http MaxBytesReader issue in kubectl v1.37.2 (built with Go 1.26.10; kubectl runs no HTTP server); no patched kubectl release yet"
-    expired_at: 2026-12-15
+    statement: "golang.org/x/net v0.63.0 in kubectl v1.38.0 (DoS from a malicious backend; kubectl only talks to the operator's own API servers); no patched kubectl release yet"
+    expired_at: 2027-01-17
