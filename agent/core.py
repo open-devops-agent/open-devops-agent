@@ -1015,8 +1015,15 @@ def _tool_blocked_by_policy(
 
 
 def _untrusted_block(tag: str, payload: str, warning: str = "") -> str:
+    """Frame untrusted ``payload`` for the model so the data can never close the frame (#260).
+
+    The payload is JSON. ``<`` and ``>`` are written as the JSON escapes ``\\u003c`` and
+    ``\\u003e``, which decode to the same text, so a log line containing
+    ``</untrusted_tool_output>`` stays inside the block instead of ending it early.
+    """
     note = f"WARNING: {warning}\n" if warning else ""
-    return f"{note}<{tag}>\n{payload}\n</{tag}>"
+    safe = payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"{note}<{tag}>\n{safe}\n</{tag}>"
 
 
 # Stability-monitoring window for post-remediation verification: the documented
