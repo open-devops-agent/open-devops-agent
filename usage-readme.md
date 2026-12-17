@@ -215,6 +215,18 @@ See `.env.example` for all options (Slack, GitHub, cloud credentials, ArgoCD, et
 
 ### Start the Agent
 
+Webhooks must be signed by default. To run the unsigned `localhost` examples in this guide, edit these two
+existing lines in `.env` before starting:
+
+```bash
+# Local development only: accept unsigned webhooks.
+# WEBHOOK_SECRET must be empty, because the opt-out is ignored while a secret is set.
+WEBHOOK_SECRET=
+WEBHOOK_AUTH_DISABLED=true
+```
+
+To keep a secret and sign requests instead, see [Webhook signatures](docs/API_REFERENCE.md#webhook-signatures).
+
 **Local / server (Python package CLI):**
 
 ```bash
@@ -333,15 +345,21 @@ Postman: import [postman/DevOps-AI-Agent.postman_collection.json](postman/DevOps
 ### Example: remote EC2 Docker crash (centralized agent)
 
 ```bash
+# Same value as WEBHOOK_SECRET on the agent
+export WEBHOOK_SECRET="your-webhook-secret"
+BODY='{
+  "type": "server",
+  "host": "ubuntu@10.0.1.50",
+  "service": "broken-app",
+  "description": "Docker container keeps restarting"
+}'
+SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
+
 curl -X POST http://agent.internal:8000/webhook/manual \
   -H "Content-Type: application/json" \
   -H "X-Org-ID: acme-corp" \
-  -d '{
-    "type": "server",
-    "host": "ubuntu@10.0.1.50",
-    "service": "broken-app",
-    "description": "Docker container keeps restarting"
-  }'
+  -H "X-Webhook-Signature: $SIG" \
+  --data-binary "$BODY"
 ```
 
 Requires SSH from agent server → target EC2. See [docs/CENTRALIZED_DEPLOYMENT.md](docs/CENTRALIZED_DEPLOYMENT.md).

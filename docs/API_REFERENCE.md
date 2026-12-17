@@ -14,10 +14,10 @@ All incident data is **org-scoped** and stored in cloud object storage (S3, MinI
 | `/status` | `Authorization: Bearer <token>` with viewer role or above, the same as `/audit` |
 | `/metrics` | None, or `Authorization: Bearer <METRICS_TOKEN>` when `METRICS_TOKEN` is set |
 | `/audit`, `/orgs/{org_id}/config*`, `/orgs/{org_id}/docs*` | `Authorization: Bearer <token>`: `API_ADMIN_TOKEN` (any org) or the org's own token from `API_ORG_TOKENS`. See [Management API tokens](#management-api-tokens) |
-| `/webhook/github` | `X-Hub-Signature-256` when `WEBHOOK_SECRET` is set |
-| `/webhook/manual` | `X-Hub-Signature-256` **or** `X-Webhook-Signature` when `WEBHOOK_SECRET` is set |
+| `/webhook/github` | `X-Hub-Signature-256` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
+| `/webhook/manual` | `X-Hub-Signature-256` **or** `X-Webhook-Signature` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/alertmanager`, `/webhook/grafana` | HMAC signature as above, **or** `Authorization: Bearer <WEBHOOK_SECRET>` (Alertmanager and Grafana cannot sign bodies) |
-| `/slack/action` | `X-Slack-Signature` + `X-Slack-Request-Timestamp` when `SLACK_SIGNING_SECRET` is set (configured in Slack app settings) |
+| `/slack/action` | `X-Slack-Signature` + `X-Slack-Request-Timestamp` keyed with `SLACK_SIGNING_SECRET` (configured in Slack app settings; required, **503** if unset) |
 
 ### Management API tokens
 
@@ -67,8 +67,19 @@ curl -X POST http://localhost:8000/webhook/manual \
   request is rejected. `/webhook/github` accepts only `X-Hub-Signature-256`.
 - `/webhook/alertmanager` and `/webhook/grafana` also accept `Authorization: Bearer <WEBHOOK_SECRET>`,
   compared in constant time. A valid bearer token is accepted even if a signature header is also present.
-- When `WEBHOOK_SECRET` is unset or empty, signature verification is skipped entirely and unsigned
-  requests are accepted. Leave it unset only for local testing.
+- When `WEBHOOK_SECRET` is unset or empty, webhooks fail closed: requests are rejected with **503**
+  `Webhook authentication is not configured...` (an org with its own secret still works, see below).
+  The server still starts, and `/health` and `/metrics` are unaffected.
+- `WEBHOOK_AUTH_DISABLED=true` accepts unsigned webhooks **only while `WEBHOOK_SECRET` is unset**, for
+  local development; a warning is logged at startup. A configured secret is always verified, even if
+  the opt-out is also set. `/slack/action` works the same way with `SLACK_SIGNING_SECRET` and
+  `SLACK_AUTH_DISABLED`.
+
+| Situation | Response |
+|---|---|
+| No secret configured and no opt-out | **503**, naming the variable to set |
+| Secret configured, signature or token missing, malformed or wrong | **401** |
+| Secret configured and the request verifies | Handled normally |
 
 ### Timestamped signatures and delivery replay
 
@@ -446,7 +457,7 @@ Manually trigger an incident.
 | Header | Required | Description |
 |--------|----------|-------------|
 | `Content-Type` | Yes | `application/json` |
-| `X-Hub-Signature-256` or `X-Webhook-Signature` | If `WEBHOOK_SECRET` set | HMAC SHA-256 signature of the raw body (see [Webhook signatures](#webhook-signatures)) |
+| `X-Hub-Signature-256` or `X-Webhook-Signature` | Yes (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | HMAC SHA-256 signature of the raw body (see [Webhook signatures](#webhook-signatures)) |
 | `X-Org-ID` | No | Organization ID |
 
 **Request body:**
@@ -476,8 +487,8 @@ curl -X POST http://localhost:8000/webhook/manual \
   }'
 ```
 
-This unsigned example is accepted only while `WEBHOOK_SECRET` is unset; otherwise add a
-signature header as shown under [Webhook signatures](#webhook-signatures).
+This unsigned example is accepted only with `WEBHOOK_AUTH_DISABLED=true` and no `WEBHOOK_SECRET`
+(local development); otherwise add a signature header as shown under [Webhook signatures](#webhook-signatures).
 
 **Response 200:**
 
@@ -505,7 +516,7 @@ plus Grafana fields.
 | Header | Required | Description |
 |--------|----------|-------------|
 | `Content-Type` | Yes | `application/json` |
-| `Authorization` | If `WEBHOOK_SECRET` set (or sign instead) | `Bearer <WEBHOOK_SECRET>` — contact point → Optional settings → Authorization Header |
+| `Authorization` | Yes, or sign instead (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | `Bearer <WEBHOOK_SECRET>` — contact point → Optional settings → Authorization Header |
 | `X-Hub-Signature-256` or `X-Webhook-Signature` | Alternative to `Authorization` | HMAC SHA-256 of the raw body |
 | `X-Org-ID` | No | Organization ID (Grafana's numeric `orgId` is not used) |
 
@@ -545,7 +556,7 @@ Receive Prometheus Alertmanager alerts.
 | Header | Required | Description |
 |--------|----------|-------------|
 | `Content-Type` | Yes | `application/json` |
-| `Authorization` | If `WEBHOOK_SECRET` set (or sign instead) | `Bearer <WEBHOOK_SECRET>` — set via `http_config.authorization` in `alertmanager.yml` |
+| `Authorization` | Yes, or sign instead (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | `Bearer <WEBHOOK_SECRET>` — set via `http_config.authorization` in `alertmanager.yml` |
 | `X-Hub-Signature-256` or `X-Webhook-Signature` | Alternative to `Authorization` | HMAC SHA-256 signature of the raw body (see [Webhook signatures](#webhook-signatures)) |
 | `X-Org-ID` | No | Organization ID |
 
@@ -595,7 +606,7 @@ Receive GitHub Actions webhooks.
 | Header | Required | Description |
 |--------|----------|-------------|
 | `X-GitHub-Event` | Yes | Must be `workflow_run` |
-| `X-Hub-Signature-256` | If `WEBHOOK_SECRET` set | HMAC SHA-256 signature |
+| `X-Hub-Signature-256` | Yes (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | HMAC SHA-256 signature |
 | `X-Org-ID` | No | Organization ID |
 
 Only processes `workflow_run` events where `conclusion` is `failure`.

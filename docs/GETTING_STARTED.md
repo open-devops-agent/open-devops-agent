@@ -89,6 +89,18 @@ AUTO_APPLY=false
 
 ### 4. Start the Agent
 
+Webhooks must be signed by default. To run the unsigned `curl` examples in this guide, edit these two
+existing lines in `.env` before starting:
+
+```bash
+# Local development only: accept unsigned webhooks.
+# WEBHOOK_SECRET must be empty, because the opt-out is ignored while a secret is set.
+WEBHOOK_SECRET=
+WEBHOOK_AUTH_DISABLED=true
+```
+
+To keep a secret and sign requests instead, see [Webhook signatures](API_REFERENCE.md#webhook-signatures).
+
 ```bash
 # Start the API server
 uvicorn api.server:app --reload --port 8000
@@ -229,9 +241,13 @@ Set up webhook in your repository:
 1. Go to **Settings** → **Webhooks** → **Add webhook**
 2. **Payload URL**: `http://your-public-url:8000/webhook/github`
 3. **Content type**: `application/json`
-4. **Events**: Select "Workflow runs"
-5. **Active**: Check this box
-6. Click **Add webhook**
+4. **Secret**: the value of `WEBHOOK_SECRET` in your `.env`
+5. **Events**: Select "Workflow runs"
+6. **Active**: Check this box
+7. Click **Add webhook**
+
+If you turned webhook auth off in step 4, undo that **before** exposing the agent: set `WEBHOOK_SECRET`
+to a random value (`openssl rand -hex 32`), set `WEBHOOK_AUTH_DISABLED=false`, and restart.
 
 For local testing, use [ngrok](https://ngrok.com/):
 

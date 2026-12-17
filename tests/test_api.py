@@ -108,9 +108,24 @@ def test_github_webhook_missing_signature_returns_401(client):
     assert resp.status_code == 401
 
 
-def test_github_webhook_no_secret_accepts_all(client, monkeypatch):
-    """Current fail-open behavior when no secret is configured (#64)."""
+def test_github_webhook_no_secret_fails_closed(client, monkeypatch):
+    """With no secret configured, webhooks are rejected with 503 (#64)."""
     monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("WEBHOOK_AUTH_DISABLED", raising=False)
+    payload = json.dumps({"action": "opened"}).encode()
+    resp = client.post(
+        "/webhook/github",
+        content=payload,
+        headers={"Content-Type": "application/json", "X-GitHub-Event": "push"},
+    )
+    assert resp.status_code == 503
+    assert "WEBHOOK_SECRET" in resp.json()["detail"]
+
+
+def test_github_webhook_no_secret_with_opt_out_accepts_unsigned(client, monkeypatch):
+    """WEBHOOK_AUTH_DISABLED=true is the explicit local-development opt-out (#64)."""
+    monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+    monkeypatch.setenv("WEBHOOK_AUTH_DISABLED", "true")
     payload = json.dumps({"action": "opened"}).encode()
     resp = client.post(
         "/webhook/github",

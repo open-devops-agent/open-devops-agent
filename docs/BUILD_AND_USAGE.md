@@ -101,6 +101,18 @@ nano .env
 
 **2. Start the agent**
 
+Webhooks must be signed by default. To run the unsigned `curl` example in step 3, edit these two
+existing lines in `.env` before starting:
+
+```bash
+# Local development only: accept unsigned webhooks.
+# WEBHOOK_SECRET must be empty, because the opt-out is ignored while a secret is set.
+WEBHOOK_SECRET=
+WEBHOOK_AUTH_DISABLED=true
+```
+
+To keep a secret and sign requests instead, see [Webhook signatures](API_REFERENCE.md#webhook-signatures).
+
 ```bash
 # Production (one worker; more workers need shared storage, see below)
 devops-agent serve
@@ -220,6 +232,7 @@ docker buildx build \
 
 ```bash
 cp .env.example .env
+# Set WEBHOOK_SECRET to a random value: openssl rand -hex 32
 nano .env
 ```
 
@@ -275,18 +288,23 @@ docker logs -f devops-ai-agent
 curl http://localhost:8000/health
 ```
 
-**Send test incident:**
+**Send test incident** (signed with the `WEBHOOK_SECRET` from `.env`):
 
 ```bash
+export WEBHOOK_SECRET="your-webhook-secret"
+BODY='{
+  "type": "k8s",
+  "namespace": "default",
+  "pod": "test-pod",
+  "description": "Test incident"
+}'
+SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
+
 curl -X POST http://localhost:8000/webhook/manual \
   -H "Content-Type: application/json" \
   -H "X-Org-ID: acme-corp" \
-  -d '{
-    "type": "k8s",
-    "namespace": "default",
-    "pod": "test-pod",
-    "description": "Test incident"
-  }'
+  -H "X-Webhook-Signature: $SIG" \
+  --data-binary "$BODY"
 # Response: {"status":"queued","incident_id":"INC-..."}
 ```
 

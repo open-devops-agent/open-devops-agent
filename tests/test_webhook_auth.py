@@ -2,8 +2,8 @@
 Tests for webhook authentication on /webhook/alertmanager and /webhook/manual.
 
 Mirrors the GitHub endpoint behaviour: HMAC-SHA256 over the raw request body,
-header `X-Hub-Signature-256`, secret `WEBHOOK_SECRET`, verification skipped when
-no secret is configured.
+header `X-Hub-Signature-256`, secret `WEBHOOK_SECRET`. With no secret configured
+requests fail closed with 503 unless WEBHOOK_AUTH_DISABLED=true (#64).
 """
 
 import hashlib
@@ -67,6 +67,12 @@ def _sign(body: bytes, secret: str = SECRET) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
+def assert_not_configured(response, env_var: str = "WEBHOOK_SECRET") -> None:
+    """No secret and no opt-out: 503 naming the variable to set (#64)."""
+    assert response.status_code == 503
+    assert env_var in response.json()["detail"]
+
+
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("WEBHOOK_SECRET", SECRET)
@@ -76,6 +82,7 @@ def client(monkeypatch):
 @pytest.fixture
 def no_secret_client(monkeypatch):
     monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("WEBHOOK_AUTH_DISABLED", raising=False)
     return TestClient(app)
 
 
@@ -131,11 +138,10 @@ class TestAlertmanagerWebhookAuth:
         )
         assert response.status_code == 401
 
-    def test_no_secret_skips_verification(self, no_secret_client):
+    def test_no_secret_fails_closed(self, no_secret_client):
         body = json.dumps(ALERTMANAGER_PAYLOAD).encode()
         response = no_secret_client.post("/webhook/alertmanager", content=body)
-        assert response.status_code == 200
-        assert response.json()["status"] == "queued"
+        assert_not_configured(response)
 
 
 class TestManualWebhookAuth:
@@ -173,11 +179,10 @@ class TestManualWebhookAuth:
         )
         assert response.status_code == 401
 
-    def test_no_secret_skips_verification(self, no_secret_client):
+    def test_no_secret_fails_closed(self, no_secret_client):
         body = json.dumps(MANUAL_PAYLOAD).encode()
         response = no_secret_client.post("/webhook/manual", content=body)
-        assert response.status_code == 200
-        assert response.json()["status"] == "queued"
+        assert_not_configured(response)
 
 
 class TestGitHubWebhookRegression:
@@ -208,14 +213,14 @@ class TestGitHubWebhookRegression:
         )
         assert response.status_code == 401
 
-    def test_no_secret_skips_verification(self, no_secret_client):
+    def test_no_secret_fails_closed(self, no_secret_client):
         body = json.dumps(GITHUB_PAYLOAD).encode()
         response = no_secret_client.post(
             "/webhook/github",
             headers={"X-GitHub-Event": "workflow_run"},
             content=body,
         )
-        assert response.status_code == 200
+        assert_not_configured(response)
 
 
 class TestMalformedSignatureRejected:
@@ -255,3 +260,84 @@ class TestMalformedSignatureRejected:
             content=b"\xff\xfe",
         )
         assert response.status_code == 401
+
+
+class TestFailClosedOptOut:
+    """WEBHOOK_AUTH_DISABLED / SLACK_AUTH_DISABLED only apply while no secret is set (#64)."""
+
+    @pytest.fixture
+    def env(self, monkeypatch):
+        for name in (
+            "WEBHOOK_SECRET",
+            "WEBHOOK_AUTH_DISABLED",
+            "SLACK_SIGNING_SECRET",
+            "SLACK_AUTH_DISABLED",
+            "PAGERDUTY_WEBHOOK_SECRET",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        return monkeypatch
+
+    @pytest.mark.parametrize("value", ["true", "1", "yes", "TRUE"])
+    def test_opt_out_accepts_unsigned_webhook(self, env, value):
+        env.setenv("WEBHOOK_AUTH_DISABLED", value)
+        response = TestClient(app).post("/webhook/manual", json=MANUAL_PAYLOAD)
+        assert response.status_code == 200
+        assert response.json()["status"] == "queued"
+
+    @pytest.mark.parametrize("value", ["false", "0", "", "no"])
+    def test_other_opt_out_values_fail_closed(self, env, value):
+        env.setenv("WEBHOOK_AUTH_DISABLED", value)
+        assert_not_configured(TestClient(app).post("/webhook/manual", json=MANUAL_PAYLOAD))
+
+    def test_configured_secret_is_verified_even_with_opt_out(self, env):
+        env.setenv("WEBHOOK_SECRET", SECRET)
+        env.setenv("WEBHOOK_AUTH_DISABLED", "true")
+        client = TestClient(app)
+        body = json.dumps(MANUAL_PAYLOAD).encode()
+        assert client.post("/webhook/manual", content=body).status_code == 401
+        signed = client.post("/webhook/manual", content=body, headers={"X-Hub-Signature-256": _sign(body)})
+        assert signed.status_code == 200
+
+    def test_bearer_routes_fail_closed_without_secret(self, env):
+        response = TestClient(app).post(
+            "/webhook/grafana",
+            json=ALERTMANAGER_PAYLOAD,
+            headers={"Authorization": "Bearer anything"},
+        )
+        assert_not_configured(response)
+
+    def test_pagerduty_fails_closed_without_any_secret(self, env):
+        response = TestClient(app).post("/webhook/pagerduty", json={"event": {}})
+        assert_not_configured(response)
+
+    def test_health_still_works_without_secrets(self, env):
+        assert TestClient(app).get("/health").status_code == 200
+
+    def test_slack_fails_closed_without_signing_secret(self, env):
+        response = TestClient(app).post("/slack/action", content=b"payload=%7B%7D")
+        assert_not_configured(response, "SLACK_SIGNING_SECRET")
+
+    def test_slack_opt_out_accepts_unsigned_request(self, env):
+        env.setenv("SLACK_AUTH_DISABLED", "true")
+        response = TestClient(app).post("/slack/action", content=b"payload=%7B%7D")
+        # Past authentication: the empty payload reaches the handler's action dispatch.
+        assert response.status_code == 200
+        assert response.json() == {"text": "Unknown action"}
+
+    def test_configured_slack_secret_is_verified_even_with_opt_out(self, env):
+        env.setenv("SLACK_SIGNING_SECRET", SLACK_SECRET)
+        env.setenv("SLACK_AUTH_DISABLED", "true")
+        response = TestClient(app).post(
+            "/slack/action",
+            headers={
+                "X-Slack-Signature": WRONG_SLACK_SIGNATURE,
+                "X-Slack-Request-Timestamp": str(int(time.time())),
+            },
+            content=b"payload=%7B%7D",
+        )
+        assert response.status_code == 401
+
+    def test_webhook_opt_out_does_not_disable_slack(self, env):
+        env.setenv("WEBHOOK_AUTH_DISABLED", "true")
+        response = TestClient(app).post("/slack/action", content=b"payload=%7B%7D")
+        assert_not_configured(response, "SLACK_SIGNING_SECRET")
