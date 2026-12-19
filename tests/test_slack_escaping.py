@@ -41,6 +41,10 @@ def _text_objects(payload):
                 yield element["text"]
 
 
+def mrkdwn_objects(payload):
+    return [obj for obj in _text_objects(payload) if obj["type"] == "mrkdwn"]
+
+
 def mrkdwn(payload):
     return [obj["text"] for obj in _text_objects(payload) if obj["type"] == "mrkdwn"]
 
@@ -311,11 +315,15 @@ CALLER_VALUES = [
 ]
 
 
-async def _caller_texts(slack, monkeypatch, call, value):
+async def _caller_payloads(slack, monkeypatch, call, value):
     slack.clear()
     await call(monkeypatch, value)
     assert slack, "nothing was posted"
-    return [text for payload in slack for text in mrkdwn(payload)]
+    return list(slack)
+
+
+async def _caller_texts(slack, monkeypatch, call, value):
+    return [text for payload in await _caller_payloads(slack, monkeypatch, call, value) for text in mrkdwn(payload)]
 
 
 async def _caller_runs(slack, monkeypatch, call, value):
@@ -397,3 +405,65 @@ async def test_escaping_keeps_a_bounded_field_within_its_length(
     assert escaped(kept) == field, "an entity was cut"
     assert hostile.startswith(kept)
     assert len(field) <= limit < len(field) + len(escaped(hostile[len(kept)]))
+
+
+async def _approved_action(slack, monkeypatch, stdout):
+    """Run one approved command whose output is `stdout`, and return the posted payload."""
+    agent = DevOpsAgent()
+    agent.incident_store = IncidentStore(MemoryStorage())
+
+    async def run(cmd):
+        return {"success": True, "returncode": 0, "stdout": stdout, "stderr": ""}
+
+    async def fresh(org_id, command):
+        return None
+
+    monkeypatch.setattr(agent.executor, "run", run)
+    monkeypatch.setattr(agent, "_stale_containment", fresh)
+    slack.clear()
+    await agent.execute_approved_action("INC-1", "make build", org_id="acme")
+    [payload] = slack
+    return payload
+
+
+def _expiring_approval(monkeypatch, value):
+    reference = CommandApprovalStore().retain("kubectl rollout undo deployment/api")
+    return SlackNotifier().send_approval_request(value, reference, "")
+
+
+# Every producer, plus an approval that also posts the expiry context block.
+VERBATIM_SITES = [
+    (method, param, _notifier_case(call)) for method, param, call in VALUES + FORMATTED
+] + CALLER_VALUES + [("send_approval_request", "expiring description", _expiring_approval)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site, param, call", VERBATIM_SITES, ids=_ids(VERBATIM_SITES))
+async def test_slack_does_not_auto_parse_posted_text(storage, slack, monkeypatch, site, param, call):
+    # Without verbatim, Slack turns a bare @channel, @here or @everyone into a mass mention.
+    payloads = await _caller_payloads(slack, monkeypatch, call, "@channel @here @everyone")
+    objects = [obj for payload in payloads for obj in mrkdwn_objects(payload)]
+    assert objects
+    assert all(obj.get("verbatim") is True for obj in objects)
+
+
+@pytest.mark.asyncio
+async def test_a_mention_in_command_output_is_posted_as_text(storage, slack, monkeypatch):
+    payload = await _approved_action(slack, monkeypatch, "@channel build failed")
+    [section] = mrkdwn_objects(payload)
+    assert "Result: @channel build failed" in section["text"]
+    assert section.get("verbatim") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block", ["section", "pending command"])
+async def test_every_text_object_fits_slacks_length_limit(storage, slack, monkeypatch, block):
+    if block == "section":
+        payload = await _approved_action(slack, monkeypatch, "<div>" * 500)
+    else:
+        slack.clear()
+        await SlackNotifier().send_message("hi", requires_approval=True, approval_command="<div>" * 1000)
+        [payload] = slack
+    for text in mrkdwn(payload):
+        assert len(text) <= 3000
+        assert not re.search(r"&(?!amp;|lt;|gt;)", text)
