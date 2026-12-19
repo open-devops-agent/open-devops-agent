@@ -39,12 +39,22 @@ UNAPPROVABLE_NOTE = (
 
 def _clip(text, limit: int) -> str:
     """Redact first, then shorten: a cut can split a secret so that no pattern matches it."""
-    return scrub_text(str(text or ""))[:limit]
+    return slack_truncate(scrub_text(str(text or "")), limit)
 
 
 def slack_escape(text: str) -> str:
     """Escape the three characters Slack decodes in mrkdwn, so text cannot form a mention or link."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_truncate(text: str, limit: int) -> str:
+    """Longest prefix of text that still fits in limit characters once escaped; no entity is cut."""
+    size = 0
+    for index, char in enumerate(text):
+        size += len(slack_escape(char))
+        if size > limit:
+            return text[:index]
+    return text
 
 
 def neutralise_backticks(value) -> str:
