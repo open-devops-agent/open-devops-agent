@@ -67,7 +67,7 @@ from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
 from services.org_docs import OrgDocs
 from services.escalation import EscalationDecision, EscalationService, parse_queue_timestamp
-from services.org_config import CredentialValidationError, OrgConfig
+from services.org_config import CredentialValidationError, OrgConfig, org_auto_apply
 from services.org_context import org_agent_credentials, org_credentials
 from services.pii_scrubber import scrub_dict, scrub_text
 from tools.containment import prune_prechecks, remind_expired_blocks
@@ -133,9 +133,11 @@ async def _process_incident_with_org_creds(
     entry: dict, incident_id: str, org_id: str, context: dict, started_at
 ):
     result = None
+    auto_apply = None
     processing_started = time.monotonic()
 
     try:
+        auto_apply = org_auto_apply(org_id, org_config)
         result = await agent.run(context, incident_id=incident_id, resume=True)
         metrics.record_incident(
             context,
@@ -169,6 +171,7 @@ async def _process_incident_with_org_creds(
             "escalated": decision.should_escalate,
             "escalation_reasons": decision.reasons,
             "escalation": escalation_outcome,
+            "auto_apply_effective": auto_apply,
         })
         incident_store.save_audit(org_id, incident_id, audit_entry)
         incident_queue.mark_completed(org_id, incident_id, result)
@@ -215,6 +218,7 @@ async def _process_incident_with_org_creds(
             "escalated": decision.should_escalate,
             "escalation_reasons": decision.reasons,
             "escalation": escalation_outcome,
+            "auto_apply_effective": auto_apply,
         }))
 
 
@@ -647,6 +651,7 @@ async def status(org_id: Optional[str] = None, authorization: Optional[str] = He
         "status": "ok",
         "version": app.version,
         "auto_apply": os.getenv("AUTO_APPLY", "false"),
+        "auto_apply_effective": org_auto_apply(org, org_config),
         "emergency_stop": is_emergency_stop_active(),
         "storage_provider": os.getenv("STORAGE_PROVIDER", "memory"),
         "org_id": org,
