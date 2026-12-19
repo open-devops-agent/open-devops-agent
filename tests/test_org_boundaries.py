@@ -225,6 +225,8 @@ CEILINGS = [
     ("false", "false", False),
     ("true", "true", True),
     ("true", "maybe", False),  # an unparseable ceiling is off
+    ("yes", None, False),  # only "true" is on, but some readers take yes and 1 as on
+    ("1", "false", False),
 ]
 TURNED_ON = ["true", "TRUE", "yes", "1"]
 
@@ -263,10 +265,11 @@ def test_an_org_can_turn_auto_apply_on_only_under_the_ceiling(store, monkeypatch
         assert store.get("org-a") == {}
 
 
+@pytest.mark.parametrize("off", ["false", "False"])
 @pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
-def test_an_org_can_always_turn_auto_apply_off(store, monkeypatch, auto_apply, ceiling, allowed):
+def test_an_org_can_always_turn_auto_apply_off(store, monkeypatch, auto_apply, ceiling, allowed, off):
     _platform(monkeypatch, auto_apply, ceiling)
-    store.save("org-a", {"AUTO_APPLY": "false"})
+    store.save("org-a", {"AUTO_APPLY": off})
     seen = _auto_apply_seen(resolve_org_credentials("org-a", store))
     assert seen not in ON
 
