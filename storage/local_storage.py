@@ -70,6 +70,7 @@ class LocalStorage(StorageProvider):
         except BaseException:
             _remove(tmp)
             raise
+        _sync_dir(os.path.dirname(path))
         return key
 
     def put_json(self, key: str, data: Any) -> str:
@@ -83,11 +84,12 @@ class LocalStorage(StorageProvider):
         try:
             # link() publishes the complete file and fails if the key exists: an atomic create.
             os.link(tmp, path)
-            return True
         except FileExistsError:
             return False
         finally:
             _remove(tmp)
+        _sync_dir(os.path.dirname(path))
+        return True
 
     def consume_json_if_equal(self, key: str, expected: Any) -> bool:
         """Remove the JSON object at key if it equals expected; True for the one caller that did.
@@ -117,6 +119,7 @@ class LocalStorage(StorageProvider):
             return False
         finally:
             _remove(claimed)
+            _sync_dir(directory)
 
     def get_bytes(self, key: str) -> Optional[bytes]:
         path = self._path(key)
@@ -189,6 +192,20 @@ def _json_equals(path: str, expected: Any) -> bool:
             return json.loads(handle.read().decode("utf-8")) == expected
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError, ValueError):
         return False
+
+
+def _sync_dir(path: str) -> None:
+    """Best effort: persist a rename or link in path; skipped where directories cannot be opened."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def _remove(path: str) -> None:
