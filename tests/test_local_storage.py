@@ -242,12 +242,31 @@ def test_put_json_if_absent_has_exactly_one_winner_whose_object_is_whole(store, 
     assert len(winners) == 1 and sorted(results) == list(range(writers))
     assert store.get_json(key) == {"owner": winners[0], "pad": str(winners[0]) * 100_000}
     assert store.list_keys("acme/queue/processing/") == [key]
+    assert os.listdir(os.path.join(store.root, "acme/queue/processing")) == [f"inc-{round_}.json"]
 
 
 def test_put_json_if_absent_never_overwrites(store):
     store.put_bytes("acme/claims/inc-1.json", b'{"owner": "first"}')
     assert store.put_json_if_absent("acme/claims/inc-1.json", {"owner": "second"}) is False
     assert store.get_json("acme/claims/inc-1.json") == {"owner": "first"}
+
+
+def test_only_object_files_remain_on_disk_after_any_write(store):
+    """list_keys hides temporary files, so look at the directory itself."""
+    claims = os.path.join(store.root, "acme/claims")
+    assert store.put_json_if_absent("acme/claims/inc-1.json", {"owner": "a"}) is True
+    assert os.listdir(claims) == ["inc-1.json"]
+    assert store.put_json_if_absent("acme/claims/inc-1.json", {"owner": "b"}) is False
+    assert os.listdir(claims) == ["inc-1.json"]
+    store.put_json("acme/claims/inc-2.json", {"owner": "c"})
+    assert sorted(os.listdir(claims)) == ["inc-1.json", "inc-2.json"]
+
+    # Renaming into place fails when the key names a directory that holds other keys.
+    store.put_json("acme/claims/inc-3/part.json", {"owner": "d"})
+    with pytest.raises(OSError):
+        store.put_json("acme/claims/inc-3", {"owner": "e"})
+    assert sorted(os.listdir(claims)) == ["inc-1.json", "inc-2.json", "inc-3"]
+    assert os.listdir(os.path.join(claims, "inc-3")) == ["part.json"]
 
 
 # ─── permissions ─────────────────────────────────────────────────────────────
@@ -274,15 +293,20 @@ def test_objects_are_0600_and_created_directories_0700_whatever_the_umask(tmp_pa
 
 @pytest.fixture
 def jail(tmp_path):
-    """A storage root beside an outside directory, with symlinks inside the root pointing out."""
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "secret.json").write_text('{"secret": true}')
+    """A storage root beside outside directories, with symlinks inside the root pointing out.
+
+    ``data-evil`` shares the root's name as a string prefix, so only a check that requires
+    the separator after the root tells it apart from ``data``.
+    """
     store = LocalStorage(root=str(tmp_path / "data"))
     store.put_json("acme/kept.json", {"kept": True})
-    os.symlink(outside, os.path.join(store.root, "dirlink"))
-    os.symlink(outside / "secret.json", os.path.join(store.root, "acme", "filelink.json"))
-    return store, outside
+    for name in ("outside", "data-evil"):
+        outside = tmp_path / name
+        outside.mkdir()
+        (outside / "secret.json").write_text('{"secret": true}')
+        os.symlink(outside, os.path.join(store.root, f"{name}-dirlink"))
+        os.symlink(outside / "secret.json", os.path.join(store.root, "acme", f"{name}-filelink.json"))
+    return store, [tmp_path / "outside", tmp_path / "data-evil"]
 
 
 HOSTILE_KEYS = [
@@ -298,9 +322,13 @@ HOSTILE_KEYS = [
     "",
     ".",
     "..",
-    "dirlink/secret.json",
-    "dirlink/new.json",
-    "acme/filelink.json",
+    "../data-evil/secret.json",
+    "outside-dirlink/secret.json",
+    "outside-dirlink/new.json",
+    "acme/outside-filelink.json",
+    "data-evil-dirlink/secret.json",
+    "data-evil-dirlink/new.json",
+    "acme/data-evil-filelink.json",
     "acme/kept.json\x00",
     "acme/.tmp-reserved",
 ]
@@ -319,17 +347,19 @@ WRITES = {
 @pytest.mark.parametrize("method", sorted(WRITES))
 @pytest.mark.parametrize("key", HOSTILE_KEYS)
 def test_a_hostile_key_raises_and_touches_nothing(jail, tmp_path, method, key):
-    store, outside = jail
+    store, outsides = jail
     before = _files(tmp_path)
     with pytest.raises(ValueError):
         WRITES[method](store, key)
     assert _files(tmp_path) == before
-    assert (outside / "secret.json").read_text() == '{"secret": true}'
+    for outside in outsides:
+        assert (outside / "secret.json").read_text() == '{"secret": true}'
 
 
 @pytest.mark.parametrize("prefix", [
     "../", "../outside/", "acme/../../outside/", "/", "/acme/", "..", ".", "acme/..", "./",
-    "dirlink/", "dirlink/se", "acme//", "acme/.tmp-x/",
+    "outside-dirlink/", "outside-dirlink/se", "data-evil-dirlink/", "data-evil-dirlink/se",
+    "../data-evil/", "acme//", "acme/.tmp-x/",
 ])
 def test_a_hostile_prefix_raises(jail, prefix):
     store, _ = jail
@@ -341,4 +371,6 @@ def test_listing_never_reports_files_outside_the_root(jail):
     store, _ = jail
     assert store.list_keys("") == ["acme/kept.json"]
     assert store.list_keys("acme/") == ["acme/kept.json"]
-    assert store.list_keys("dir") == []
+    assert store.list_keys("acme/data") == []
+    assert store.list_keys("data") == []
+    assert store.list_keys("out") == []
