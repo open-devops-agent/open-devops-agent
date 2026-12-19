@@ -17,6 +17,7 @@ from services.approval_store import CommandApprovalStore
 from storage.azure_storage import AzureBlobStorage
 from storage.base import StorageProvider
 from storage.gcs_storage import GCSStorage
+from storage.local_storage import LocalStorage
 from storage.memory_storage import MemoryStorage
 from storage.s3_storage import S3Storage
 from tests.test_host_mutation_approval import agent, approval_executor
@@ -35,9 +36,12 @@ class ConditionalConflict(Exception):
     pass
 
 
-@pytest.fixture(params=["memory", "s3", "minio", "gcs", "azure"])
-def backend(request, monkeypatch):
+@pytest.fixture(params=["memory", "local", "s3", "minio", "gcs", "azure"])
+def backend(request, monkeypatch, tmp_path):
     """Real backend methods; only cloud SDK transports use an in-memory server."""
+    if request.param == "local":
+        files = LocalStorage(root=str(tmp_path / "data"))
+        return files, files
     objects = MemoryStorage()
     if request.param == "memory":
         return objects, objects
@@ -579,7 +583,7 @@ def test_consumption_requires_the_current_payload_at_the_atomic_boundary(
         else:
             storage.put_json(key, {"consumed": True})
 
-    if isinstance(storage, MemoryStorage):
+    if isinstance(storage, (MemoryStorage, LocalStorage)):
         original = storage.get_json
 
         def read_then_revoke(key):

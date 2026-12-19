@@ -124,9 +124,9 @@ curl http://localhost:8000/health
 
 ### Scaling
 
-Scale past one replica only with shared storage (`STORAGE_PROVIDER=s3|gcs|azure|minio`). With the
-default in-memory storage every pod keeps its own queue and approvals, so incidents and Slack
-approvals that land on another pod are lost. See
+Scale past one replica only with shared storage (`STORAGE_PROVIDER=s3|gcs|azure|minio`). The
+example's `local` volume belongs to one pod, and with in-memory storage every pod keeps its own
+queue and approvals, so incidents and Slack approvals that land on another pod are lost. See
 [CENTRALIZED_DEPLOYMENT.md](CENTRALIZED_DEPLOYMENT.md) ("HA: multiple replicas + shared storage").
 
 ```bash

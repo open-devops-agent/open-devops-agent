@@ -194,7 +194,7 @@ EMAIL_TO=sre-team@yourcompany.com
 
 # Org & storage (recommended)
 ORG_ID=acme-corp
-STORAGE_PROVIDER=memory   # production: s3, minio, gcs, azure
+STORAGE_PROVIDER=memory   # lost on restart; production: local, s3, minio, gcs, azure
 
 # Escalation when agent cannot resolve
 ESCALATION_ENABLED=true
@@ -364,7 +364,8 @@ curl -H "Authorization: Bearer $API_TOKEN" -X POST http://localhost:8000/orgs/ac
 ### Storage providers
 
 ```bash
-STORAGE_PROVIDER=memory   # local dev
+STORAGE_PROVIDER=memory   # local dev; lost on restart
+STORAGE_PROVIDER=local     # files under STORAGE_PATH (default ./data); survives restarts
 STORAGE_PROVIDER=s3        # AWS
 STORAGE_PROVIDER=minio     # MinIO / S3-compatible
 STORAGE_PROVIDER=gcs       # Google Cloud Storage

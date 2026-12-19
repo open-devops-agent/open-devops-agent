@@ -56,6 +56,9 @@ htmlcov/
 logs/
 audit_log.json
 
+# STORAGE_PROVIDER=local data (default STORAGE_PATH)
+/data/
+
 # Temporary Files
 *.tmp
 *.temp

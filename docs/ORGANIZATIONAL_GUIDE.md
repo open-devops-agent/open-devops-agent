@@ -128,8 +128,8 @@ Deploy a single agent instance that handles all incidents.
 
 **Setup:**
 ```bash
-# Deploy on Kubernetes
-kubectl apply -f k8s/deployment.yaml
+# Deploy on Kubernetes (the Deployment mounts the volume claimed in storage-pvc.yaml)
+kubectl apply -f k8s/storage-pvc.yaml -f k8s/deployment.yaml
 
 # Or use Docker
 docker run -d \
