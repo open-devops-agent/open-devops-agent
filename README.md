@@ -723,6 +723,8 @@ in directories it creates `0700`. In a container, mount a volume at `STORAGE_PAT
 `STORAGE_PATH`, so changing `STORAGE_PROVIDER=minio` to `local` there is the whole switch;
 `k8s/` uses `local` on a PersistentVolumeClaim.
 Only one server can use a `local` directory; run more replicas on a cloud provider.
+`local` needs a filesystem with hard links (claims are published with `os.link`), so network
+shares without them are not supported.
 
 With `memory` the server logs a warning at startup. When `ENVIRONMENT=production` it refuses to
 start on `memory`; set `ALLOW_EPHEMERAL_STORAGE=true` to start anyway and accept that a

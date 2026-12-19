@@ -31,7 +31,8 @@ class LocalStorage(StorageProvider):
     def _path(self, key: str, *, prefix: bool = False) -> str:
         """The contained filesystem path of a key or, with ``prefix``, of a prefix's directory."""
         parts = key.split("/")
-        named = parts[:-1] if prefix and not parts[-1] else parts  # a prefix may be "" or end in "/"
+        # A prefix may be "" or end in "/"; every other segment must be named.
+        named = parts[:-1] if prefix and not parts[-1] else parts
         if (
             (not key and not prefix)
             or "\x00" in key
@@ -59,7 +60,9 @@ class LocalStorage(StorageProvider):
             raise
         return tmp
 
-    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+    def put_bytes(
+        self, key: str, data: bytes, content_type: str = "application/octet-stream"
+    ) -> str:
         path = self._path(key)
         tmp = self._write_temp(path, data)
         try:
@@ -70,7 +73,8 @@ class LocalStorage(StorageProvider):
         return key
 
     def put_json(self, key: str, data: Any) -> str:
-        return self.put_bytes(key, json.dumps(data, indent=2, default=str).encode("utf-8"), "application/json")
+        payload = json.dumps(data, indent=2, default=str).encode("utf-8")
+        return self.put_bytes(key, payload, "application/json")
 
     def put_json_if_absent(self, key: str, data: Any) -> bool:
         path = self._path(key)

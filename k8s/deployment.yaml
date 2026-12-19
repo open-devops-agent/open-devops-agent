@@ -21,6 +21,7 @@ spec:
       serviceAccountName: devops-ai-agent
       securityContext:
         fsGroup: 1000  # lets the agent user write to the data volume
+        fsGroupChangePolicy: "OnRootMismatch"  # do not re-chown (and loosen) existing files
       containers:
         - name: agent
           image: your-registry/devops-ai-agent:latest
