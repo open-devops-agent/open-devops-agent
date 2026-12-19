@@ -12,6 +12,7 @@ import structlog
 
 from services.approval_store import CommandApprovalStore
 from tools.executor import SafeExecutor
+from tools.notify import neutralise_backticks
 
 log = structlog.get_logger()
 
@@ -102,7 +103,7 @@ class K8sTools:
         encoded = base64.b64encode(approval_cmd.encode()).decode()
         if notifier:
             await notifier.send_approval_request(
-                f"Apply K8s manifest to namespace `{namespace or 'current context'}`",
+                f"Apply K8s manifest to namespace `{neutralise_backticks(namespace or 'current context')}`",
                 approval_cmd,
                 encoded,
             )
@@ -142,7 +143,7 @@ class K8sTools:
         if not auto_apply and notifier:
             encoded = base64.b64encode(cmd.encode()).decode()
             await notifier.send_approval_request(
-                f"Rollback `{deployment}` in `{namespace}`",
+                f"Rollback `{neutralise_backticks(deployment)}` in `{neutralise_backticks(namespace)}`",
                 cmd,
                 encoded,
             )

@@ -10,6 +10,7 @@ import structlog
 
 from collectors.helm import HelmCollector
 from tools.executor import SafeExecutor
+from tools.notify import neutralise_backticks
 
 log = structlog.get_logger()
 
@@ -95,7 +96,7 @@ class HelmTools:
         if not auto_apply:
             if notifier:
                 await notifier.send_approval_request(
-                    f"Helm rollback `{release_name}` in `{namespace}`",
+                    f"Helm rollback `{neutralise_backticks(release_name)}` in `{neutralise_backticks(namespace)}`",
                     cmd,
                     base64.b64encode(cmd.encode()).decode(),
                 )
@@ -148,7 +149,7 @@ class HelmTools:
             if not auto_apply:
                 if notifier:
                     await notifier.send_approval_request(
-                        f"Helm upgrade `{release_name}` in `{namespace}`",
+                        f"Helm upgrade `{neutralise_backticks(release_name)}` in `{neutralise_backticks(namespace)}`",
                         cmd,
                         base64.b64encode(cmd.encode()).decode(),
                     )
