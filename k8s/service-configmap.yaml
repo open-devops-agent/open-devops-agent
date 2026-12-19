@@ -24,7 +24,9 @@ data:
   ALLOWED_NAMESPACES: "default,staging"
   LOG_LEVEL: "INFO"
   PORT: "8000"
-  # Persistent storage on the devops-ai-agent-data volume (storage-pvc.yaml)
+  # Persistent storage on the devops-ai-agent-data volume (storage-pvc.yaml).
+  # envFrom reads this ConfigMap after the Secret, so these values override a STORAGE_PROVIDER
+  # set in the Secret: choose your provider here.
   STORAGE_PROVIDER: "local"
   STORAGE_PATH: "/app/data"
 
