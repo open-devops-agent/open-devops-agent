@@ -37,6 +37,7 @@ from services.approval_store import (
     reference_identifier,
 )
 from services.org_context import current_org_id
+from tools.notify import neutralise_backticks
 from tools.safety import emergency_stop_block, is_emergency_stop_active
 
 log = structlog.get_logger()
@@ -185,8 +186,8 @@ class ContainmentTools:
         encoded = base64.b64encode(reference.encode()).decode()
         if self.notifier is not None:
             text = (
-                f"🛡️ Containment for `{incident_id}`: {description}\n"
-                f"Change:\n```{chr(10).join(commands)}```\n"
+                f"🛡️ Containment for `{neutralise_backticks(incident_id)}`: {description}\n"
+                f"Change:\n```{neutralise_backticks(chr(10).join(commands))}```\n"
                 f"Reverse (manual):\n```{chr(10).join(reverse)}```"
             )
             if expires_at:
@@ -447,7 +448,7 @@ async def remind_expired_blocks(storage, notifier, org_id: str, now: Optional[da
             continue
         reverse = "\n".join(record.get("reverse") or [])
         await notifier.send_message(
-            f"⏰ IP block `{record.get('action_id')}` for incident `{record.get('incident_id')}` expired at "
+            f"⏰ IP block `{record.get('action_id')}` for incident `{neutralise_backticks(record.get('incident_id'))}` expired at "
             f"{record['expires_at']}. If it was approved and is still wanted, extend it; otherwise remove it:\n"
             f"```{reverse}```"
         )

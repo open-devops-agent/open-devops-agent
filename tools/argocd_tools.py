@@ -6,6 +6,7 @@ import os
 from typing import Optional
 
 from collectors.argocd import ArgoCDCollector
+from tools.notify import neutralise_backticks, slack_truncate
 import structlog
 
 log = structlog.get_logger()
@@ -42,8 +43,8 @@ class ArgoCDTools:
         if not dry_run and not auto_apply:
             if notifier:
                 await notifier.send_message(
-                    f"⚠️ ArgoCD sync for `{app_name}` requires approval.\n"
-                    f"Prune: {prune}",
+                    f"⚠️ ArgoCD sync for `{neutralise_backticks(app_name)}` requires approval.\n"
+                    f"Prune: {neutralise_backticks(prune)}",
                     severity="warning",
                     requires_approval=True,
                     approval_command=f"argocd_sync:{app_name}:{prune}"
@@ -89,7 +90,8 @@ class ArgoCDTools:
         if not auto_apply:
             if notifier:
                 await notifier.send_message(
-                    f"⚠️ ArgoCD rollback for `{app_name}` to revision `{revision[:8]}` requires approval.",
+                    f"⚠️ ArgoCD rollback for `{neutralise_backticks(app_name)}` "
+                    f"to revision `{neutralise_backticks(slack_truncate(revision, 8))}` requires approval.",
                     severity="warning",
                     requires_approval=True,
                     approval_command=f"argocd_rollback:{app_name}:{revision}"
