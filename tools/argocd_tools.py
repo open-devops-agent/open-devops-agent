@@ -6,7 +6,7 @@ import os
 from typing import Optional
 
 from collectors.argocd import ArgoCDCollector
-from tools.notify import neutralise_backticks
+from tools.notify import neutralise_backticks, slack_truncate
 import structlog
 
 log = structlog.get_logger()
@@ -91,7 +91,7 @@ class ArgoCDTools:
             if notifier:
                 await notifier.send_message(
                     f"⚠️ ArgoCD rollback for `{neutralise_backticks(app_name)}` "
-                    f"to revision `{neutralise_backticks(revision[:8])}` requires approval.",
+                    f"to revision `{neutralise_backticks(slack_truncate(revision, 8))}` requires approval.",
                     severity="warning",
                     requires_approval=True,
                     approval_command=f"argocd_rollback:{app_name}:{revision}"

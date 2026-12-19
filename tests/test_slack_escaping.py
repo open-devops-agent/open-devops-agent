@@ -362,3 +362,25 @@ async def test_a_secret_is_redacted_wherever_it_is_posted(storage, slack, monkey
     texts = await _caller_texts(slack, monkeypatch, call, wrap.format(secret))
     assert not any(secret in text for text in texts)
 
+
+# Fields the notifier cuts to a length: each must still fit that length once escaped.
+BOUNDED = [
+    ("send_resolution", "diagnosis",
+     _notifier_case(lambda n, v: n.send_resolution("INC-1", {"diagnosis": v, "actions": []}))),
+    ("send_escalation", "description",
+     _notifier_case(lambda n, v: n.send_escalation("INC-1", "org", "s", ["unresolved"], v))),
+    ("send_fix_suggestion", "config snippet",
+     _notifier_case(lambda n, v: n.send_fix_suggestion("t", "d", ["c"], [v, v], ["step"]))),
+    ("argocd", "rollback revision", lambda m, v: _argocd(m, "rollback revision", v)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site, param, call", BOUNDED, ids=_ids(BOUNDED))
+async def test_escaping_keeps_a_bounded_field_within_its_length(storage, slack, monkeypatch, site, param, call):
+    plain = await _caller_texts(slack, monkeypatch, call, "a" * 5000)
+    escaped = await _caller_texts(slack, monkeypatch, call, "&<" * 2500)
+
+    # The bounded field is in the message section; the Pending command block was never bounded.
+    assert len(escaped[0]) <= len(plain[0])
+    assert not any(re.search(r"&(?!amp;|lt;|gt;)", text) for text in escaped)

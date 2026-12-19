@@ -33,6 +33,16 @@ def slack_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def slack_truncate(text: str, limit: int) -> str:
+    """Longest prefix of text that still fits in limit characters once escaped; no entity is cut."""
+    size = 0
+    for index, char in enumerate(text):
+        size += len(slack_escape(char))
+        if size > limit:
+            return text[:index]
+    return text
+
+
 def neutralise_backticks(value) -> str:
     """Show backticks as a lookalike, so a value cannot open or close a code span or block."""
     # FULLWIDTH GRAVE ACCENT is, like the backtick, not a word character: the scrubber's
@@ -188,7 +198,7 @@ class SlackNotifier:
         message = (
             f"*Incident:* `{neutralise_backticks(incident_id)}`\n"
             f"*Status:* {'✅ Resolved' if resolved else '⚠️ Needs attention'}\n\n"
-            f"{neutralise_backticks(scrub_text(diagnosis[:800]))}"
+            f"{neutralise_backticks(scrub_text(slack_truncate(diagnosis, 800)))}"
             f"{action_summary}"
         )
 
@@ -241,7 +251,7 @@ class SlackNotifier:
             f"*Duration:* {duration_minutes:.1f} min (timeout: {os.getenv('ESCALATION_TIMEOUT_MINUTES', '10')} min)\n\n"
             f"*Reasons:*\n{reason_text}\n\n"
             f"*Summary:* {neutralise_backticks(scrub_text(summary))}\n\n"
-            f"*Details:*\n{neutralise_backticks(scrub_text(description[:1500]))}"
+            f"*Details:*\n{neutralise_backticks(scrub_text(slack_truncate(description, 1500)))}"
             f"{ticket_note}"
         )
         await self.send_message(message, severity="critical", resolved=False)
@@ -259,7 +269,7 @@ class SlackNotifier:
         config_text = ""
         if config_snippets:
             config_text = "\n*Config changes:*\n" + "\n".join(
-                f"```{neutralise_backticks(s[:500])}```" for s in config_snippets[:2]
+                f"```{neutralise_backticks(slack_truncate(s, 500))}```" for s in config_snippets[:2]
             )
         verify_text = ""
         if verification_steps:
