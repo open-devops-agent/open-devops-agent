@@ -340,16 +340,11 @@ async def test_the_executor_gate_follows_the_orgs_effective_auto_apply(
         assert result.get("requires_approval") is True
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["resolved", "failed"])
-async def test_the_incident_record_says_whether_auto_apply_was_on_and_why(store, monkeypatch, outcome):
-    from datetime import datetime, timezone
+def _incident_harness(monkeypatch, store, outcome):
     from unittest.mock import AsyncMock, MagicMock
 
     from api import server
 
-    _platform(monkeypatch, "false", None)
-    store.storage.put_json(store._config_key("acme"), {"AUTO_APPLY": "true"})
     agent = MagicMock()
     if outcome == "resolved":
         agent.run = AsyncMock(return_value={"resolved": True})
@@ -361,9 +356,52 @@ async def test_the_incident_record_says_whether_auto_apply_was_on_and_why(store,
     monkeypatch.setattr(server, "incident_store", incidents)
     monkeypatch.setattr(server, "incident_queue", MagicMock())
     monkeypatch.setattr(server, "notifier", AsyncMock())
+    return server, agent, incidents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["resolved", "failed"])
+@pytest.mark.parametrize(
+    "platform,acme,other,expected",
+    [
+        ("false", "true", None, {"value": False, "source": "platform", "ceiling": False}),
+        ("true", "false", "true", {"value": False, "source": "org", "ceiling": True}),
+    ],
+)
+async def test_the_incident_record_says_whether_auto_apply_was_on_and_why(
+    store, monkeypatch, outcome, platform, acme, other, expected
+):
+    from datetime import datetime, timezone
+
+    _platform(monkeypatch, platform, None)
+    monkeypatch.setenv("ORG_ID", "other")  # the record is the incident's org's, not the process's
+    store.storage.put_json(store._config_key("acme"), {"AUTO_APPLY": acme})
+    if other is not None:
+        store.storage.put_json(store._config_key("other"), {"AUTO_APPLY": other})
+    server, _, incidents = _incident_harness(monkeypatch, store, outcome)
 
     await server._process_incident_with_org_creds(
         {}, "INC-CEILING", "acme", {"type": "k8s"}, datetime.now(timezone.utc)
     )
     audit = incidents.save_audit.call_args.args[2]
-    assert audit.get("auto_apply_effective") == {"value": False, "source": "platform", "ceiling": False}
+    assert audit.get("auto_apply_effective") == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_org_config_never_fails_the_incident(store, monkeypatch):
+    from datetime import datetime, timezone
+
+    server, agent, incidents = _incident_harness(monkeypatch, store, "resolved")
+
+    def unreadable(org_id):
+        raise ValueError("cannot decrypt")
+
+    monkeypatch.setattr(store, "get", unreadable)
+    await server._process_incident_with_org_creds(
+        {}, "INC-UNREADABLE", "acme", {"type": "k8s"}, datetime.now(timezone.utc)
+    )
+    assert agent.run.await_count == 1
+    server.incident_queue.mark_completed.assert_called_once()
+    server.incident_queue.mark_failed.assert_not_called()
+    audit = incidents.save_audit.call_args.args[2]
+    assert "auto_apply_effective" in audit and audit["auto_apply_effective"] is None

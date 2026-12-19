@@ -129,15 +129,23 @@ def _save_incident_docs(org_id: str, incident_id: str, context: dict, result: di
         log.warning("incident_docs_failed", id=incident_id, error=str(exc))
 
 
+def _org_auto_apply(org_id: str) -> Optional[dict]:
+    """The org's effective AUTO_APPLY for /status and incident records, or None if its config can't be read."""
+    try:
+        return org_auto_apply(org_id, org_config)
+    except Exception as exc:  # reporting must never fail the incident or the status call
+        log.warning("auto_apply_effective_failed", org_id=org_id, error=str(exc))
+        return None
+
+
 async def _process_incident_with_org_creds(
     entry: dict, incident_id: str, org_id: str, context: dict, started_at
 ):
     result = None
-    auto_apply = None
+    auto_apply = _org_auto_apply(org_id)
     processing_started = time.monotonic()
 
     try:
-        auto_apply = org_auto_apply(org_id, org_config)
         result = await agent.run(context, incident_id=incident_id, resume=True)
         metrics.record_incident(
             context,
@@ -651,7 +659,7 @@ async def status(org_id: Optional[str] = None, authorization: Optional[str] = He
         "status": "ok",
         "version": app.version,
         "auto_apply": os.getenv("AUTO_APPLY", "false"),
-        "auto_apply_effective": org_auto_apply(org, org_config),
+        "auto_apply_effective": _org_auto_apply(org),
         "emergency_stop": is_emergency_stop_active(),
         "storage_provider": os.getenv("STORAGE_PROVIDER", "memory"),
         "org_id": org,
