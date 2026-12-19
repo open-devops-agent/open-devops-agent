@@ -310,7 +310,7 @@ def test_an_org_cannot_raise_the_ceiling_itself(store, monkeypatch):
 
 
 @pytest.mark.asyncio
-# "yes" can only be stored with CREDENTIAL_VALIDATION=off, and is off: only "true" turns auto-apply on.
+# "yes" can be stored with CREDENTIAL_VALIDATION=warn or off, and is off: only "true" turns auto-apply on.
 @pytest.mark.parametrize("stored", [None, "true", "false", "yes"])
 @pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
 async def test_the_executor_gate_follows_the_orgs_effective_auto_apply(
