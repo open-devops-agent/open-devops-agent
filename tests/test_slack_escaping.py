@@ -4,6 +4,8 @@ Command output, model text and webhook fields reach Slack mrkdwn. Unescaped, a
 ``<!channel>`` in a log line pages everyone, ``<https://x|Approve>`` renders a
 link with any label, and a backtick run closes a code block early.
 """
+import base64
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -400,6 +402,7 @@ async def test_escaping_keeps_a_bounded_field_within_its_length(
     hostile = "&<>" * 2000
 
     assert await _bounded_field(slack, monkeypatch, call, pattern, "a" * 5000) == "a" * limit
+    assert await _bounded_field(slack, monkeypatch, call, pattern, "\u00e9" * 5000) == "\u00e9" * limit
     field = await _bounded_field(slack, monkeypatch, call, pattern, hostile)
     kept = field.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
     assert escaped(kept) == field, "an entity was cut"
@@ -467,3 +470,60 @@ async def test_every_text_object_fits_slacks_length_limit(storage, slack, monkey
     for text in mrkdwn(payload):
         assert len(text) <= 3000
         assert not re.search(r"&(?!amp;|lt;|gt;)", text)
+
+
+def _button_commands(payload):
+    return [
+        base64.b64decode(json.loads(element["value"])["command"]).decode()
+        for block in payload["blocks"]
+        if block["type"] == "actions"
+        for element in block["elements"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_buttons_carry_the_requested_command_unchanged(storage, slack, monkeypatch):
+    # Backticks are only shown as a lookalike; Approve must run exactly what was requested.
+    command = "kubectl exec api -- sh -c 'echo `date`'"
+    slack.clear()
+    await SlackNotifier().send_approval_request("Check the clock", command, "")
+    [payload] = slack
+    assert _button_commands(payload) == [command, command]
+
+    _open_namespaces(monkeypatch, "tools.helm_tools")
+    slack.clear()
+    result = await HelmTools().rollback("api`x", "default", notifier=SlackNotifier())
+    [payload] = slack
+    assert "`" in result["command"]
+    assert _button_commands(payload) == [result["command"], result["command"]]
+
+
+FAITHFUL = "say \"hi\" it's *now* \u00e9 \u2713"
+# How a site legitimately reshapes a value before posting it.
+SHOWN = {
+    "priority": str.upper,
+    "rollback revision": lambda value: value[:8],
+    "result field": lambda value: json.dumps(value)[1:-1],
+}
+DISPLAY_SITES = [(method, param, _notifier_case(call)) for method, param, call in VALUES] + CALLER_VALUES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site, param, call", DISPLAY_SITES, ids=_ids(DISPLAY_SITES))
+async def test_a_value_without_markup_is_posted_unchanged(storage, slack, monkeypatch, site, param, call):
+    texts = await _caller_texts(slack, monkeypatch, call, FAITHFUL)
+    shown = SHOWN.get(param, lambda value: value)(FAITHFUL)
+    assert any(shown in text for text in texts)
+
+
+@pytest.mark.asyncio
+async def test_an_apply_without_a_namespace_names_the_current_context(storage, slack, monkeypatch):
+    texts = await _caller_texts(slack, monkeypatch, lambda m, v: _k8s(m, "apply namespace", v), None)
+    assert "namespace `current context`" in texts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_secret_manifest_in_command_output_is_redacted(storage, slack, monkeypatch):
+    value = "s3cr" + "etvalue9"
+    payload = await _approved_action(slack, monkeypatch, f"kind: Secret\nstringData:\n  api: {value}\n")
+    assert not any(value in text for text in mrkdwn(payload))
