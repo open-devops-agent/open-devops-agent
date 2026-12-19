@@ -12,6 +12,7 @@ import pytest
 
 from services import org_boundaries as ob
 from services.org_config import CredentialValidationError, OrgConfig, resolve_org_credentials
+from services.org_env import env_overlay
 from storage.memory_storage import MemoryStorage
 
 PUBLIC = "93.184.216.34"
@@ -23,6 +24,8 @@ def clean(monkeypatch):
     monkeypatch.delenv("ORG_FILE_ROOT", raising=False)
     monkeypatch.delenv("ORG_URL_ALLOW_PRIVATE", raising=False)
     monkeypatch.delenv("CREDENTIAL_VALIDATION", raising=False)
+    monkeypatch.delenv("AUTO_APPLY", raising=False)
+    monkeypatch.delenv("MAX_ORG_AUTO_APPLY", raising=False)
     yield
     ob._resolved.clear()
 
@@ -208,3 +211,201 @@ def test_the_operators_environment_is_not_checked(store, dns, monkeypatch):
     resolved = resolve_org_credentials("org-a", store)
     assert resolved["PROMETHEUS_URL"] == "http://127.0.0.1:9090"
     assert resolved["KUBECONFIG"] == "/root/.kube/config"
+
+
+# ─── Platform ceilings ──────────────────────────────────────────────────────
+
+# (platform AUTO_APPLY, MAX_ORG_AUTO_APPLY, may an org turn auto-apply on?)
+CEILINGS = [
+    (None, None, False),
+    ("false", None, False),
+    ("true", None, True),
+    ("false", "true", True),
+    ("true", "false", False),
+    ("false", "false", False),
+    ("true", "true", True),
+    ("true", "maybe", False),  # an unparseable ceiling is off
+    ("yes", None, False),  # only "true" is on, but some readers take yes and 1 as on
+    ("1", "false", False),
+]
+TURNED_ON = ["true", "TRUE", "yes", "1"]
+
+
+def _platform(monkeypatch, auto_apply, ceiling):
+    for key, value in (("AUTO_APPLY", auto_apply), ("MAX_ORG_AUTO_APPLY", ceiling)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+
+
+ON = ("true", "1", "yes")  # every reading of AUTO_APPLY in the code
+
+
+def _auto_apply_seen(settings):
+    """The AUTO_APPLY a run with these org settings reads (the settings may hold secrets: never print them)."""
+    with env_overlay(settings):
+        return os.getenv("AUTO_APPLY", "false").lower()
+
+
+@pytest.mark.parametrize("mode", ["strict", "warn", "off"])
+@pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
+def test_an_org_can_turn_auto_apply_on_only_under_the_ceiling(store, monkeypatch, mode, auto_apply, ceiling, allowed):
+    _platform(monkeypatch, auto_apply, ceiling)
+    monkeypatch.setenv("CREDENTIAL_VALIDATION", mode)
+    if allowed:
+        store.save("org-a", {"AUTO_APPLY": "true"})
+        assert store.get("org-a") == {"AUTO_APPLY": "true"}
+        return
+    for value in TURNED_ON if mode == "off" else ["true"]:
+        with pytest.raises(CredentialValidationError) as raised:
+            store.update("org-a", {"AUTO_APPLY": value})
+        assert set(raised.value.errors) == {"AUTO_APPLY"}, raised.value.errors
+        assert "MAX_ORG_AUTO_APPLY" in raised.value.errors["AUTO_APPLY"]
+        assert store.get("org-a") == {}
+
+
+@pytest.mark.parametrize("off", ["false", "False"])
+@pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
+def test_an_org_can_always_turn_auto_apply_off(store, monkeypatch, auto_apply, ceiling, allowed, off):
+    _platform(monkeypatch, auto_apply, ceiling)
+    store.save("org-a", {"AUTO_APPLY": off})
+    seen = _auto_apply_seen(resolve_org_credentials("org-a", store))
+    assert seen not in ON
+
+
+@pytest.mark.parametrize("dedicated", [False, True])
+@pytest.mark.parametrize("stored", [None, *TURNED_ON])
+@pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
+def test_a_run_never_auto_applies_above_the_ceiling(
+    store, monkeypatch, auto_apply, ceiling, allowed, stored, dedicated
+):
+    _platform(monkeypatch, auto_apply, ceiling)
+    if dedicated:  # one process per org: the operator's environment is the org's too
+        monkeypatch.setenv("ORG_ID", "org-a")
+    else:
+        monkeypatch.delenv("ORG_ID", raising=False)
+    # Written straight to storage, as by a release without this check.
+    store.storage.put_json(store._config_key("org-a"), {} if stored is None else {"AUTO_APPLY": stored})
+    seen = _auto_apply_seen(resolve_org_credentials("org-a", store))
+    if not allowed:
+        assert seen not in ON
+    elif stored == "true":
+        assert seen == "true"  # an org may opt in under the ceiling
+    elif stored is None:
+        assert (seen in ON) == (auto_apply == "true")
+
+
+def test_an_org_cannot_raise_the_ceiling_itself(store, monkeypatch):
+    _platform(monkeypatch, "false", None)
+    # MAX_ORG_AUTO_APPLY is not an org key; a blob written straight to storage still holds it.
+    store.storage.put_json(store._config_key("org-a"), {"MAX_ORG_AUTO_APPLY": "true", "AUTO_APPLY": "true"})
+    store.storage.put_json(store._config_key("org-b"), {"AUTO_APPLY": "true"})
+    outer = resolve_org_credentials("org-a", store)
+    seen = _auto_apply_seen(outer)
+    assert seen not in ON
+    with env_overlay(outer):  # a scope for org-b opened inside org-a's
+        inner = resolve_org_credentials("org-b", store)
+        with pytest.raises(CredentialValidationError):
+            store.update("org-b", {"AUTO_APPLY": "true"})
+    seen = _auto_apply_seen({**outer, **inner})
+    assert seen not in ON
+
+
+@pytest.mark.asyncio
+# "yes" can be stored with CREDENTIAL_VALIDATION=warn or off, and is off: only "true" turns auto-apply on.
+@pytest.mark.parametrize("stored", [None, "true", "false", "yes"])
+@pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
+async def test_the_executor_gate_follows_the_orgs_effective_auto_apply(
+    store, monkeypatch, auto_apply, ceiling, allowed, stored
+):
+    from services.org_context import org_credentials
+    from tools.executor import SafeExecutor
+
+    _platform(monkeypatch, auto_apply, ceiling)
+    monkeypatch.delenv("ORG_ID", raising=False)
+    monkeypatch.delenv("AGENT_EMERGENCY_STOP", raising=False)
+    executor = SafeExecutor()  # built once at start-up, outside any org scope, as the agent does
+    ran = []
+
+    async def fake_exec(command, host=None):
+        ran.append(command)
+        return {"success": True}
+
+    monkeypatch.setattr(executor, "_exec", fake_exec)
+    store.storage.put_json(store._config_key("org-a"), {} if stored is None else {"AUTO_APPLY": stored})
+    with org_credentials("org-a", store):
+        result = await executor.run_safe("systemctl restart nginx")
+    effective = allowed and (stored == "true" if stored is not None else auto_apply == "true")
+    if effective:
+        assert ran == ["systemctl restart nginx"]  # an org may opt in under the ceiling
+    else:
+        assert ran == [], "an allowed command ran without approval while the org's AUTO_APPLY is off"
+        assert result.get("requires_approval") is True
+
+
+def _incident_harness(monkeypatch, store, outcome):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from api import server
+
+    agent = MagicMock()
+    if outcome == "resolved":
+        agent.run = AsyncMock(return_value={"resolved": True})
+    else:
+        agent.run = AsyncMock(side_effect=RuntimeError("boom"))
+    incidents = MagicMock()
+    monkeypatch.setattr(server, "org_config", store)
+    monkeypatch.setattr(server, "agent", agent)
+    monkeypatch.setattr(server, "incident_store", incidents)
+    monkeypatch.setattr(server, "incident_queue", MagicMock())
+    monkeypatch.setattr(server, "notifier", AsyncMock())
+    return server, agent, incidents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["resolved", "failed"])
+@pytest.mark.parametrize(
+    "platform,acme,other,expected",
+    [
+        ("false", "true", None, {"value": False, "source": "platform", "ceiling": False}),
+        ("true", "false", "true", {"value": False, "source": "org", "ceiling": True}),
+    ],
+)
+async def test_the_incident_record_says_whether_auto_apply_was_on_and_why(
+    store, monkeypatch, outcome, platform, acme, other, expected
+):
+    from datetime import datetime, timezone
+
+    _platform(monkeypatch, platform, None)
+    monkeypatch.setenv("ORG_ID", "other")  # the record is the incident's org's, not the process's
+    store.storage.put_json(store._config_key("acme"), {"AUTO_APPLY": acme})
+    if other is not None:
+        store.storage.put_json(store._config_key("other"), {"AUTO_APPLY": other})
+    server, _, incidents = _incident_harness(monkeypatch, store, outcome)
+
+    await server._process_incident_with_org_creds(
+        {}, "INC-CEILING", "acme", {"type": "k8s"}, datetime.now(timezone.utc)
+    )
+    audit = incidents.save_audit.call_args.args[2]
+    assert audit.get("auto_apply_effective") == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_org_config_never_fails_the_incident(store, monkeypatch):
+    from datetime import datetime, timezone
+
+    server, agent, incidents = _incident_harness(monkeypatch, store, "resolved")
+
+    def unreadable(org_id):
+        raise ValueError("cannot decrypt")
+
+    monkeypatch.setattr(store, "get", unreadable)
+    await server._process_incident_with_org_creds(
+        {}, "INC-UNREADABLE", "acme", {"type": "k8s"}, datetime.now(timezone.utc)
+    )
+    assert agent.run.await_count == 1
+    server.incident_queue.mark_completed.assert_called_once()
+    server.incident_queue.mark_failed.assert_not_called()
+    audit = incidents.save_audit.call_args.args[2]
+    assert "auto_apply_effective" in audit and audit["auto_apply_effective"] is None

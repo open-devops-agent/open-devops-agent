@@ -44,3 +44,61 @@ def test_status_is_org_scoped(client):
 
 def test_admin_token_reads_any_org_status(client):
     assert client.get("/status?org_id=contoso", headers={"Authorization": "Bearer platform-admin"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "platform,ceiling,stored,expected",
+    [
+        ("true", "false", "true", {"value": False, "source": "platform", "ceiling": False}),
+        ("true", "false", None, {"value": False, "source": "platform", "ceiling": False}),
+        ("false", "true", "true", {"value": True, "source": "org", "ceiling": True}),
+        ("true", None, "false", {"value": False, "source": "org", "ceiling": True}),
+        ("true", None, None, {"value": True, "source": "platform", "ceiling": True}),
+    ],
+)
+def test_status_shows_the_orgs_effective_auto_apply_and_why(client, monkeypatch, platform, ceiling, stored, expected):
+    from services.org_config import OrgConfig
+    from storage.memory_storage import MemoryStorage
+
+    monkeypatch.setenv("AUTO_APPLY", platform)
+    if ceiling is None:
+        monkeypatch.delenv("MAX_ORG_AUTO_APPLY", raising=False)
+    else:
+        monkeypatch.setenv("MAX_ORG_AUTO_APPLY", ceiling)
+    store = OrgConfig(storage=MemoryStorage())
+    store.storage.put_json(store._config_key("acme"), {} if stored is None else {"AUTO_APPLY": stored})
+    monkeypatch.setattr(server, "org_config", store)
+    body = client.get("/status", headers={"Authorization": "Bearer acme-viewer"}).json()
+    assert body.get("auto_apply_effective") == expected
+
+
+def test_status_reads_the_requested_orgs_config(client, monkeypatch):
+    from services.org_config import OrgConfig
+    from storage.memory_storage import MemoryStorage
+
+    monkeypatch.setenv("AUTO_APPLY", "true")
+    monkeypatch.delenv("MAX_ORG_AUTO_APPLY", raising=False)
+    store = OrgConfig(storage=MemoryStorage())
+    store.storage.put_json(store._config_key("acme"), {"AUTO_APPLY": "true"})
+    store.storage.put_json(store._config_key("contoso"), {"AUTO_APPLY": "false"})
+    monkeypatch.setattr(server, "org_config", store)
+    body = client.get("/status?org_id=contoso", headers={"Authorization": "Bearer platform-admin"}).json()
+    assert body.get("auto_apply_effective") == {"value": False, "source": "org", "ceiling": True}
+
+
+def test_status_survives_an_unreadable_org_config(client, monkeypatch):
+    from services.org_config import OrgConfig
+    from storage.memory_storage import MemoryStorage
+
+    store = OrgConfig(storage=MemoryStorage())
+
+    def unreadable(org_id):
+        raise ValueError("cannot decrypt")
+
+    monkeypatch.setattr(store, "get", unreadable)
+    monkeypatch.setattr(server, "org_config", store)
+    response = client.get("/status", headers={"Authorization": "Bearer acme-viewer"})
+    assert response.status_code == 200
+    body = response.json()
+    assert "auto_apply_effective" in body and body["auto_apply_effective"] is None
+    assert body["emergency_stop"] is False

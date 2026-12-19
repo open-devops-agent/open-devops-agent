@@ -1,8 +1,8 @@
 """Keep per-org settings inside the org's own boundary.
 
-An org admin token can store settings for its org (``PUT /orgs/{org}/config``). Two
+An org admin token can store settings for its org (``PUT /orgs/{org}/config``). Three
 kinds of value would otherwise let that org reach things that belong to the platform
-or to other orgs:
+or to other orgs, or loosen the platform's safety settings:
 
 - **File paths** (``KUBECONFIG``, ``GOOGLE_APPLICATION_CREDENTIALS``). The agent opens
   whatever file is named: the platform's own kubeconfig, the pod's service-account
@@ -14,8 +14,13 @@ or to other orgs:
   unspecified and reserved addresses are always refused. Loopback and private
   networks are refused unless the operator sets ``ORG_URL_ALLOW_PRIVATE=true``
   (for a self-hosted Prometheus or Ollama on a single-team install).
+- **Tighten-only settings** (``AUTO_APPLY``). An org may turn auto-apply off, but on
+  only when the platform's ceiling allows it: ``MAX_ORG_AUTO_APPLY``, or the platform's
+  own ``AUTO_APPLY`` when that is unset. Read from the operator's environment only.
+  (``ALLOWED_NAMESPACES`` is tighten-only too: the tools check the platform list and
+  the org's list, so an org list can only narrow it.)
 
-Both are checked when settings are saved, whatever ``CREDENTIAL_VALIDATION`` says,
+All are checked when settings are saved, whatever ``CREDENTIAL_VALIDATION`` says,
 and again every time the settings are used, so a value stored before this check,
 or a hostname whose DNS has changed since, is dropped with a warning instead of used.
 
@@ -36,6 +41,8 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import structlog
+
+from services.org_env import platform_getenv
 
 log = structlog.get_logger()
 
@@ -149,8 +156,41 @@ def url_problem(value: str) -> Optional[str]:
     return host_problem(host) if host else None
 
 
+def auto_apply_ceiling() -> bool:
+    """Whether an org may turn AUTO_APPLY on. Anything but ``true`` is off."""
+    ceiling = (platform_getenv("MAX_ORG_AUTO_APPLY") or "").strip() or platform_getenv("AUTO_APPLY", "false")
+    return str(ceiling).lower() == "true"
+
+
+def auto_apply_problem(value: object) -> Optional[str]:
+    if auto_apply_ceiling() or str(value).strip().lower() == "false":
+        return None
+    return "can only be false: the platform caps it (MAX_ORG_AUTO_APPLY, or AUTO_APPLY when that is unset)"
+
+
+def effective_auto_apply(org_value: Optional[object]) -> Dict[str, object]:
+    """AUTO_APPLY for an org that stored ``org_value`` (None: not set), where it comes from, and the ceiling."""
+    ceiling = auto_apply_ceiling()
+    if org_value is not None and str(org_value).strip() and auto_apply_problem(org_value) is None:
+        return {"value": str(org_value).lower() == "true", "source": "org", "ceiling": ceiling}
+    platform = str(platform_getenv("AUTO_APPLY", "false")).lower() == "true"
+    return {"value": ceiling and platform, "source": "platform", "ceiling": ceiling}
+
+
+def cap_auto_apply(settings: Dict[str, object]) -> Dict[str, object]:
+    """``settings`` with AUTO_APPLY pinned off under an off ceiling, so the platform's own value can't show through."""
+    if auto_apply_ceiling():
+        return settings
+    if str(settings.get("AUTO_APPLY", platform_getenv("AUTO_APPLY", "false"))).strip().lower() == "false":
+        return settings
+    return {**settings, "AUTO_APPLY": "false"}
+
+
 def boundary_problems(org_id: str, settings: Dict[str, object]) -> Dict[str, str]:
-    """``{key: reason}`` for settings that reach outside the org. Values are never echoed."""
+    """``{key: reason}`` for settings that reach outside the org or above a platform ceiling.
+
+    Values are never echoed.
+    """
     problems: Dict[str, str] = {}
     for key, raw in settings.items():
         value = str(raw)
@@ -160,6 +200,8 @@ def boundary_problems(org_id: str, settings: Dict[str, object]) -> Dict[str, str
             problem = host_problem(value)
         elif is_url_key(key):
             problem = url_problem(value)
+        elif key == "AUTO_APPLY":
+            problem = auto_apply_problem(value)
         else:
             problem = None
         if problem:

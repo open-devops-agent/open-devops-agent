@@ -128,7 +128,8 @@ async def test_auto_apply_still_runs_allowed_commands(executor):
 
 
 @pytest.mark.asyncio
-async def test_allowed_needs_approval_without_auto_apply(executor):
+async def test_allowed_needs_approval_without_auto_apply(executor, monkeypatch):
+    monkeypatch.setenv("AUTO_APPLY", "true")  # an explicit override wins over the environment
     executor.auto_apply = False
     result = await executor.run_safe("systemctl restart nginx")
     assert executor.ran == [] and result["requires_approval"] is True

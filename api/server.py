@@ -67,7 +67,7 @@ from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
 from services.org_docs import OrgDocs
 from services.escalation import EscalationDecision, EscalationService, parse_queue_timestamp
-from services.org_config import CredentialValidationError, OrgConfig
+from services.org_config import CredentialValidationError, OrgConfig, org_auto_apply
 from services.org_context import org_agent_credentials, org_credentials
 from services.pii_scrubber import scrub_dict, scrub_text
 from tools.containment import prune_prechecks, remind_expired_blocks
@@ -129,10 +129,20 @@ def _save_incident_docs(org_id: str, incident_id: str, context: dict, result: di
         log.warning("incident_docs_failed", id=incident_id, error=str(exc))
 
 
+def _org_auto_apply(org_id: str) -> Optional[dict]:
+    """The org's effective AUTO_APPLY for /status and incident records, or None if its config can't be read."""
+    try:
+        return org_auto_apply(org_id, org_config)
+    except Exception as exc:  # reporting must never fail the incident or the status call
+        log.warning("auto_apply_effective_failed", org_id=org_id, error=str(exc))
+        return None
+
+
 async def _process_incident_with_org_creds(
     entry: dict, incident_id: str, org_id: str, context: dict, started_at
 ):
     result = None
+    auto_apply = _org_auto_apply(org_id)
     processing_started = time.monotonic()
 
     try:
@@ -169,6 +179,7 @@ async def _process_incident_with_org_creds(
             "escalated": decision.should_escalate,
             "escalation_reasons": decision.reasons,
             "escalation": escalation_outcome,
+            "auto_apply_effective": auto_apply,
         })
         incident_store.save_audit(org_id, incident_id, audit_entry)
         incident_queue.mark_completed(org_id, incident_id, result)
@@ -215,6 +226,7 @@ async def _process_incident_with_org_creds(
             "escalated": decision.should_escalate,
             "escalation_reasons": decision.reasons,
             "escalation": escalation_outcome,
+            "auto_apply_effective": auto_apply,
         }))
 
 
@@ -647,6 +659,7 @@ async def status(org_id: Optional[str] = None, authorization: Optional[str] = He
         "status": "ok",
         "version": app.version,
         "auto_apply": os.getenv("AUTO_APPLY", "false"),
+        "auto_apply_effective": _org_auto_apply(org),
         "emergency_stop": is_emergency_stop_active(),
         "storage_provider": os.getenv("STORAGE_PROVIDER", "memory"),
         "org_id": org,
