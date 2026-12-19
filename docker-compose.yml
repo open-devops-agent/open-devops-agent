@@ -9,17 +9,20 @@ services:
       - "8000:8000"
     env_file:
       - .env
-    # Queue, audit logs, approvals and org credentials are kept on the agent_data volume,
-    # so they survive restarts and image upgrades. To use MinIO instead, start it with
-    # `docker compose --profile minio up -d` and set STORAGE_PROVIDER=minio,
-    # STORAGE_ENDPOINT_URL=http://minio:9000, STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY
-    # and STORAGE_BUCKET=devops-agent here.
+    # The agent_data volume is mounted at STORAGE_PATH, so changing STORAGE_PROVIDER to
+    # local keeps the queue, audit logs, approvals and org credentials on disk across restarts.
     environment:
-      - STORAGE_PROVIDER=local
+      - STORAGE_PROVIDER=minio
+      - STORAGE_ENDPOINT_URL=http://minio:9000
+      - STORAGE_ACCESS_KEY=minioadmin
+      - STORAGE_SECRET_KEY=minioadmin
+      - STORAGE_BUCKET=devops-agent
       - STORAGE_PATH=/app/data
     volumes:
       - ~/.kube:/home/appuser/.kube:ro
       - agent_data:/app/data
+    depends_on:
+      - minio
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -28,7 +31,6 @@ services:
       retries: 3
 
   minio:
-    profiles: ["minio"]
     image: minio/minio:latest
     command: server /data --console-address ":9001"
     ports:

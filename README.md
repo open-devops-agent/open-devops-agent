@@ -718,8 +718,10 @@ all live in the storage backend chosen with `STORAGE_PROVIDER`:
 | `s3`, `minio`, `gcs`, `azure` | A bucket or container (`STORAGE_BUCKET`) | Yes, and shared by every replica |
 
 `local` writes each object atomically (temporary file, then rename) with `0600` permissions,
-in directories it creates `0700`. In a container, mount a volume at `STORAGE_PATH`:
-`docker-compose.yml` uses the `agent_data` volume and `k8s/` a PersistentVolumeClaim.
+in directories it creates `0700`. In a container, mount a volume at `STORAGE_PATH`.
+`docker-compose.yml` runs the agent on MinIO and already mounts the `agent_data` volume at
+`STORAGE_PATH`, so changing `STORAGE_PROVIDER=minio` to `local` there is the whole switch;
+`k8s/` uses `local` on a PersistentVolumeClaim.
 Only one server can use a `local` directory; run more replicas on a cloud provider.
 
 With `memory` the server logs a warning at startup. When `ENVIRONMENT=production` it refuses to

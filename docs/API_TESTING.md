@@ -18,12 +18,8 @@ uvicorn api.server:app --reload --port 8000
 2. For durable storage (optional):
 
 ```bash
-# Files on local disk (survive restarts)
-STORAGE_PROVIDER=local
-STORAGE_PATH=./data
-
-# Or MinIO
-docker compose --profile minio up -d minio
+# Local with MinIO
+docker compose up -d
 
 # Or use in-memory (default, data lost on restart)
 STORAGE_PROVIDER=memory
@@ -238,7 +234,7 @@ python3 -m pytest tests/test_services.py -v
 ## Testing with MinIO storage
 
 ```bash
-docker compose --profile minio up -d minio
+docker compose up -d
 
 # In .env:
 STORAGE_PROVIDER=minio

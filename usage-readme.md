@@ -417,7 +417,7 @@ Full guide: [docs/ESCALATION.md](docs/ESCALATION.md)
 | **Co-located** | Same EC2/VM as the app | Docker/server fixes on that host |
 | **Centralized** | Dedicated agent server | Production — one agent, many targets |
 | **Kubernetes** | Cluster deployment | EKS/GKE/AKS incidents via API |
-| **Docker Compose** | With a volume for `local` storage | Local/staging with persistence |
+| **Docker Compose** | With MinIO for durable storage | Local/staging with persistence |
 
 - Centralized + remote EC2: [docs/CENTRALIZED_DEPLOYMENT.md](docs/CENTRALIZED_DEPLOYMENT.md)
 - EC2 Docker E2E test: [docs/E2E_EC2_DOCKER_TEST.md](docs/E2E_EC2_DOCKER_TEST.md)
