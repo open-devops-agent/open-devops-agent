@@ -615,7 +615,7 @@ async def test_a_cut_never_leaves_part_of_a_secret(storage, slack, monkeypatch):
     body = "abcdefghijklmnopqrstuvwx"
     token = "gh" + "p_" + body
     for padding in range(2850, 3000):
-        text = "x" * padding + " " + token
+        text = "x" * padding + " " + token + " " + "y" * 200
         slack.clear()
         await SlackNotifier().send_message(text, requires_approval=True, approval_command=text)
         [payload] = slack
