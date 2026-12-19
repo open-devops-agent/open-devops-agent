@@ -272,7 +272,18 @@ def never_allowed_reason(command: str) -> Optional[str]:
 
 class SafeExecutor:
     def __init__(self):
-        self.auto_apply = os.getenv("AUTO_APPLY", "false").lower() == "true"
+        self._auto_apply: Optional[bool] = None
+
+    @property
+    def auto_apply(self) -> bool:
+        """AUTO_APPLY of the org scope this call runs in (read per call: one executor serves every org)."""
+        if self._auto_apply is not None:
+            return self._auto_apply
+        return os.getenv("AUTO_APPLY", "false").lower() == "true"
+
+    @auto_apply.setter
+    def auto_apply(self, value: bool) -> None:
+        self._auto_apply = bool(value)
 
     def _classify(self, command: str) -> str:
         """Returns 'safe', 'allowed', 'requires_approval', or 'blocked'.

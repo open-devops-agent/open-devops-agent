@@ -310,6 +310,37 @@ def test_an_org_cannot_raise_the_ceiling_itself(store, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "true", "false"])
+@pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
+async def test_the_executor_gate_follows_the_orgs_effective_auto_apply(
+    store, monkeypatch, auto_apply, ceiling, allowed, stored
+):
+    from services.org_context import org_credentials
+    from tools.executor import SafeExecutor
+
+    _platform(monkeypatch, auto_apply, ceiling)
+    monkeypatch.delenv("ORG_ID", raising=False)
+    monkeypatch.delenv("AGENT_EMERGENCY_STOP", raising=False)
+    executor = SafeExecutor()  # built once at start-up, outside any org scope, as the agent does
+    ran = []
+
+    async def fake_exec(command, host=None):
+        ran.append(command)
+        return {"success": True}
+
+    monkeypatch.setattr(executor, "_exec", fake_exec)
+    store.storage.put_json(store._config_key("org-a"), {} if stored is None else {"AUTO_APPLY": stored})
+    with org_credentials("org-a", store):
+        result = await executor.run_safe("systemctl restart nginx")
+    effective = allowed and (stored == "true" if stored is not None else auto_apply == "true")
+    if effective:
+        assert ran == ["systemctl restart nginx"]  # an org may opt in under the ceiling
+    else:
+        assert ran == [], "an allowed command ran without approval while the org's AUTO_APPLY is off"
+        assert result.get("requires_approval") is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["resolved", "failed"])
 async def test_the_incident_record_says_whether_auto_apply_was_on_and_why(store, monkeypatch, outcome):
     from datetime import datetime, timezone
