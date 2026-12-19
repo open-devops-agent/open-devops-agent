@@ -49,7 +49,9 @@ def slack_escape(text: str) -> str:
 
 def neutralise_backticks(value) -> str:
     """Show backticks as a lookalike, so a value cannot open or close a code span or block."""
-    return str(value).replace("`", "\u02cb")
+    # FULLWIDTH GRAVE ACCENT is, like the backtick, not a word character: the scrubber's
+    # \b-anchored patterns see the same boundaries whichever of the two surrounds a secret.
+    return str(value).replace("`", "\uff40")
 
 
 class SlackNotifier:
