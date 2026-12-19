@@ -347,7 +347,7 @@ def _notifier_case(call):
 
 
 # Every untrusted value, whichever producer posts it. `priority` is left out: it is
-# upper-cased before posting, which no case-sensitive pattern redacts.
+# upper-cased before posting, and the token and JWT patterns are case-sensitive.
 REDACTED_SITES = [
     (method, param, _notifier_case(call)) for method, param, call in VALUES + FORMATTED if param != "priority"
 ] + CALLER_VALUES
@@ -363,24 +363,37 @@ async def test_a_secret_is_redacted_wherever_it_is_posted(storage, slack, monkey
     assert not any(secret in text for text in texts)
 
 
-# Fields the notifier cuts to a length: each must still fit that length once escaped.
+# Fields cut to a length (the budgets at BASE), and where each sits in the message section.
 BOUNDED = [
-    ("send_resolution", "diagnosis",
+    ("send_resolution", "diagnosis", 800, r"Needs attention\n\n(.*)\Z",
      _notifier_case(lambda n, v: n.send_resolution("INC-1", {"diagnosis": v, "actions": []}))),
-    ("send_escalation", "description",
+    ("send_escalation", "description", 1500, r"\*Details:\*\n(.*)\Z",
      _notifier_case(lambda n, v: n.send_escalation("INC-1", "org", "s", ["unresolved"], v))),
-    ("send_fix_suggestion", "config snippet",
-     _notifier_case(lambda n, v: n.send_fix_suggestion("t", "d", ["c"], [v, v], ["step"]))),
-    ("argocd", "rollback revision", lambda m, v: _argocd(m, "rollback revision", v)),
+    ("send_fix_suggestion", "config snippet", 500, r"\*Config changes:\*\n```(.*?)```",
+     _notifier_case(lambda n, v: n.send_fix_suggestion("t", "d", ["c"], [v], ["step"]))),
+    ("argocd", "rollback revision", 8, r"to revision `(.*?)` requires",
+     lambda m, v: _argocd(m, "rollback revision", v)),
 ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("site, param, call", BOUNDED, ids=_ids(BOUNDED))
-async def test_escaping_keeps_a_bounded_field_within_its_length(storage, slack, monkeypatch, site, param, call):
-    plain = await _caller_texts(slack, monkeypatch, call, "a" * 5000)
-    escaped = await _caller_texts(slack, monkeypatch, call, "&<" * 2500)
+async def _bounded_field(slack, monkeypatch, call, pattern, value):
+    # The message section; the Pending command block was never bounded.
+    text = (await _caller_texts(slack, monkeypatch, call, value))[0]
+    return re.search(pattern, text, re.S).group(1)
 
-    # The bounded field is in the message section; the Pending command block was never bounded.
-    assert len(escaped[0]) <= len(plain[0])
-    assert not any(re.search(r"&(?!amp;|lt;|gt;)", text) for text in escaped)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site, param, limit, pattern, call", BOUNDED, ids=[f"{s}-{p}" for s, p, *_ in BOUNDED])
+async def test_escaping_keeps_a_bounded_field_within_its_length(
+    storage, slack, monkeypatch, site, param, limit, pattern, call
+):
+    monkeypatch.delenv("JIRA_ENABLED", raising=False)
+    monkeypatch.delenv("ZOHO_ENABLED", raising=False)
+    hostile = "&<>" * 2000
+
+    assert await _bounded_field(slack, monkeypatch, call, pattern, "a" * 5000) == "a" * limit
+    field = await _bounded_field(slack, monkeypatch, call, pattern, hostile)
+    kept = field.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    assert escaped(kept) == field, "an entity was cut"
+    assert hostile.startswith(kept)
+    assert len(field) <= limit < len(field) + len(escaped(hostile[len(kept)]))
