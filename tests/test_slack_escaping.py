@@ -583,3 +583,40 @@ async def test_a_cut_message_says_how_much_was_cut(storage, slack, monkeypatch):
     kept = len(section) - len(section.lstrip("a"))
     assert len(section) <= 3000
     assert section == "a" * kept + f"\n…[truncated {5000 - kept} characters]…"
+
+
+@pytest.mark.asyncio
+async def test_a_cut_message_fills_the_limit(storage, slack, monkeypatch):
+    slack.clear()
+    await SlackNotifier().send_message("a" * 3001)
+    [payload] = slack
+    # The note is sized for the longest count first, so a shorter count leaves two spare characters.
+    assert mrkdwn(payload) == ["a" * 2970 + "\n\u2026[truncated 31 characters]\u2026"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length, approvable", [(2975, True), (2976, False)])
+async def test_the_longest_command_that_fits_can_be_approved(storage, slack, monkeypatch, length, approvable):
+    command = "a" * length
+    slack.clear()
+    await SlackNotifier().send_message("hi", requires_approval=True, approval_command=command)
+    [payload] = slack
+    pending = _pending_text(payload)
+    if approvable:
+        assert pending == f"*Pending command:*\n```{command}```" and len(pending) == 3000
+        assert _button_commands(payload) == [command, command]
+    else:
+        assert len(pending) <= 3000 and _button_commands(payload) == []
+
+
+@pytest.mark.asyncio
+async def test_a_cut_never_leaves_part_of_a_secret(storage, slack, monkeypatch):
+    # Text is redacted before it is cut, so a token straddling a cut is redacted whole.
+    body = "abcdefghijklmnopqrstuvwx"
+    token = "gh" + "p_" + body
+    for padding in range(2850, 3000):
+        text = "x" * padding + " " + token
+        slack.clear()
+        await SlackNotifier().send_message(text, requires_approval=True, approval_command=text)
+        [payload] = slack
+        assert not any(token[:8] in posted for posted in mrkdwn(payload)), padding
