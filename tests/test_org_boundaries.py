@@ -274,7 +274,9 @@ def test_an_org_can_always_turn_auto_apply_off(store, monkeypatch, auto_apply, c
 @pytest.mark.parametrize("dedicated", [False, True])
 @pytest.mark.parametrize("stored", [None, *TURNED_ON])
 @pytest.mark.parametrize("auto_apply,ceiling,allowed", CEILINGS)
-def test_a_run_never_auto_applies_above_the_ceiling(store, monkeypatch, auto_apply, ceiling, allowed, stored, dedicated):
+def test_a_run_never_auto_applies_above_the_ceiling(
+    store, monkeypatch, auto_apply, ceiling, allowed, stored, dedicated
+):
     _platform(monkeypatch, auto_apply, ceiling)
     if dedicated:  # one process per org: the operator's environment is the org's too
         monkeypatch.setenv("ORG_ID", "org-a")
