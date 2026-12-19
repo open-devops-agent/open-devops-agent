@@ -80,6 +80,7 @@ def test_production_starts_on_local_storage_without_the_warning(clean_env, monke
         ("production", "TRUE", False),
         ("production", "1", False),
         ("production", "yes", False),
+        ("production", " yes ", False),
     ],
 )
 def test_memory_storage_warns_everywhere_and_is_refused_only_in_production(

@@ -1,6 +1,7 @@
 """STORAGE_PROVIDER=local keeps data on disk across restarts (#196)."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -42,7 +43,11 @@ def _files(root) -> dict:
     for dirpath, dirnames, filenames in os.walk(root):
         for name in dirnames + filenames:
             path = os.path.join(dirpath, name)
-            found[path] = None if os.path.isdir(path) or os.path.islink(path) else open(path, "rb").read()
+            if os.path.isdir(path) or os.path.islink(path):
+                found[path] = None
+            else:
+                with open(path, "rb") as handle:
+                    found[path] = handle.read()
     return found
 
 
@@ -67,6 +72,27 @@ def test_local_provider_defaults_to_data_in_the_working_directory(monkeypatch, t
     finally:
         get_storage.cache_clear()
     assert json.loads((tmp_path / "data" / "org" / "x.json").read_text()) == {"v": 1}
+
+
+def test_an_empty_storage_path_means_the_default_not_the_working_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("STORAGE_PROVIDER", "local")
+    monkeypatch.setenv("STORAGE_PATH", "")
+    monkeypatch.chdir(tmp_path)
+    get_storage.cache_clear()
+    try:
+        assert get_storage().root == os.path.realpath(tmp_path / "data")
+    finally:
+        get_storage.cache_clear()
+
+
+def test_a_storage_path_reached_through_a_symlink_works(tmp_path):
+    (tmp_path / "disk").mkdir()
+    os.symlink(tmp_path / "disk", tmp_path / "data")
+    store = LocalStorage(root=str(tmp_path / "data"))
+    store.put_json("acme/x.json", {"v": 1})
+    assert store.get_json("acme/x.json") == {"v": 1}
+    assert store.list_keys("") == ["acme/x.json"]
+    assert json.loads((tmp_path / "disk" / "acme" / "x.json").read_text()) == {"v": 1}
 
 
 def test_memory_provider_is_unchanged(monkeypatch):
@@ -95,14 +121,18 @@ def _run_script(backend) -> list:
     record(backend.put_bytes("acme/logs/2026/01/inc-1/run.log", b"\x00\x01binary", "text/plain"))
     record(backend.put_json("acme-two/config/credentials.json", {"k": "v"}))
     record(backend.put_json("top.json", [1, "two"]))
-    for prefix in ("", "acme", "acme/", "acme/qu", "acme/queue/pending/", "acme/queue/pending/inc-1",
-                   "acme-", "acme/logs/2026/01/inc-1/run.log", "nope/", "to"):
+    prefixes = (
+        "", "acme", "acme/", "acme/qu", "acme/queue/pending/", "acme/queue/pending/inc-1",
+        "acme-", "acme/logs/2026/01/inc-1/run.log", "nope/", "to",
+    )
+    for prefix in prefixes:
         record((prefix, backend.list_keys(prefix)))
     record(backend.get_json("acme/queue/pending/inc-1.json"))
     record(backend.get_bytes("acme/logs/2026/01/inc-1/run.log"))
     record(backend.exists("acme/queue/pending/inc-1.json"))
     record(backend.exists("acme/queue/pending"))  # a "directory" is not an object
     record(backend.get_bytes("acme/queue"))
+    record(backend.delete("acme/queue"))
     record(backend.put_json_if_absent("acme/claims/inc-1.json", {"owner": "a"}))
     record(backend.put_json_if_absent("acme/claims/inc-1.json", {"owner": "b"}))
     record(backend.get_json("acme/claims/inc-1.json"))
@@ -141,7 +171,10 @@ def test_a_failed_write_leaves_the_previous_object_whole(store, monkeypatch):
     monkeypatch.setattr(local_storage.os, "fsync", crash)
     for write in (store.put_json, store.put_json_if_absent):
         with pytest.raises(OSError):
-            write("acme/queue/pending/inc-1.json", {"id": "inc-1", "version": 2, "pad": "x" * 100_000})
+            write(
+                "acme/queue/pending/inc-1.json",
+                {"id": "inc-1", "version": 2, "pad": "x" * 100_000},
+            )
     with pytest.raises(OSError):
         store.put_json_if_absent("acme/queue/pending/new.json", {"id": "new"})
     monkeypatch.undo()
@@ -158,7 +191,8 @@ def test_temporary_files_left_by_a_crash_are_never_listed(store, monkeypatch):
     def crash(src, dst):
         raise KeyboardInterrupt  # the process dies between writing and publishing
 
-    monkeypatch.setattr(local_storage, "_remove", lambda path: None)  # a dead process cleans nothing
+    # A dead process cleans nothing up.
+    monkeypatch.setattr(local_storage, "_remove", lambda path: None)
     monkeypatch.setattr(local_storage.os, "replace", crash)
     monkeypatch.setattr(local_storage.os, "link", crash)
     for write in (store.put_json, store.put_json_if_absent):
@@ -245,6 +279,26 @@ def test_put_json_if_absent_has_exactly_one_winner_whose_object_is_whole(store, 
     assert os.listdir(os.path.join(store.root, "acme/queue/processing")) == [f"inc-{round_}.json"]
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [PermissionError(errno.EPERM, "hard links not permitted"),
+     OSError(errno.EOPNOTSUPP, "hard links not supported")],
+)
+def test_a_claim_that_fails_for_another_reason_raises_instead_of_reporting_a_duplicate(
+    store, monkeypatch, failure
+):
+    def cannot_link(src, dst):
+        raise failure
+
+    monkeypatch.setattr(local_storage.os, "link", cannot_link)
+    with pytest.raises(OSError) as raised:
+        store.put_json_if_absent("acme/claims/inc-1.json", {"owner": "a"})
+    monkeypatch.undo()
+    assert raised.value is failure
+    assert not store.exists("acme/claims/inc-1.json")
+    assert os.listdir(os.path.join(store.root, "acme/claims")) == []
+
+
 def test_put_json_if_absent_never_overwrites(store):
     store.put_bytes("acme/claims/inc-1.json", b'{"owner": "first"}')
     assert store.put_json_if_absent("acme/claims/inc-1.json", {"owner": "second"}) is False
@@ -283,8 +337,8 @@ def test_objects_are_0600_and_created_directories_0700_whatever_the_umask(tmp_pa
 
     for key in store.list_keys(""):
         assert stat.S_IMODE(os.stat(os.path.join(store.root, key)).st_mode) == 0o600, key
-    created = [tmp_path / "new", root, root / "acme", root / "acme" / "config", root / "acme" / "logs",
-               root / "acme" / "claims"]
+    acme = root / "acme"
+    created = [tmp_path / "new", root, acme, acme / "config", acme / "logs", acme / "claims"]
     for directory in created:
         assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700, directory
 
@@ -305,7 +359,8 @@ def jail(tmp_path):
         outside.mkdir()
         (outside / "secret.json").write_text('{"secret": true}')
         os.symlink(outside, os.path.join(store.root, f"{name}-dirlink"))
-        os.symlink(outside / "secret.json", os.path.join(store.root, "acme", f"{name}-filelink.json"))
+        filelink = os.path.join(store.root, "acme", f"{name}-filelink.json")
+        os.symlink(outside / "secret.json", filelink)
     return store, [tmp_path / "outside", tmp_path / "data-evil"]
 
 
