@@ -191,7 +191,7 @@ async def test_approved_action_messages_arrive_escaped(storage, slack, monkeypat
 
     monkeypatch.setattr(agent.executor, "run", run)
     monkeypatch.setattr(agent, "_stale_containment", stale)
-    await agent.execute_approved_action("INC-`7", "echo ```<!here>`", org_id="acme")
+    await agent.execute_approved_action("INC-```7", "echo ```<!here>`", org_id="acme")
 
     [payload] = slack
     [text] = mrkdwn(payload)
@@ -311,11 +311,15 @@ CALLER_VALUES = [
 ]
 
 
-async def _caller_runs(slack, monkeypatch, call, value):
+async def _caller_texts(slack, monkeypatch, call, value):
     slack.clear()
     await call(monkeypatch, value)
     assert slack, "nothing was posted"
-    return [long_runs(text) for payload in slack for text in mrkdwn(payload)]
+    return [text for payload in slack for text in mrkdwn(payload)]
+
+
+async def _caller_runs(slack, monkeypatch, call, value):
+    return [long_runs(text) for text in await _caller_texts(slack, monkeypatch, call, value)]
 
 
 @pytest.mark.asyncio
@@ -326,3 +330,35 @@ async def test_backticks_in_a_caller_value_cannot_open_or_close_a_code_block(
 ):
     intended = await _caller_runs(slack, monkeypatch, call, BENIGN)
     assert await _caller_runs(slack, monkeypatch, call, hostile) == intended
+
+
+def _secrets():
+    # Assembled at run time so no secret-shaped literal sits in the source.
+    return {
+        "github token": "gh" + "p_" + "abcdefghijklmnopqrst",
+        "aws key id": "AK" + "IA" + "ABCDEFGHIJKLMNOP",
+        "email": "ops" + "@" + "example.com",
+        "jwt": "ey" + "J" + "a" * 12 + "." + "b" * 12 + "." + "c" * 12,
+    }
+
+
+def _notifier_case(call):
+    return lambda monkeypatch, value: call(SlackNotifier(), value)
+
+
+# Every untrusted value, whichever producer posts it. `priority` is left out: it is
+# upper-cased before posting, which no case-sensitive pattern redacts.
+REDACTED_SITES = [
+    (method, param, _notifier_case(call)) for method, param, call in VALUES + FORMATTED if param != "priority"
+] + CALLER_VALUES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrap", ["{}", "`{}`"], ids=["bare", "in backticks"])
+@pytest.mark.parametrize("kind", list(_secrets()))
+@pytest.mark.parametrize("site, param, call", REDACTED_SITES, ids=_ids(REDACTED_SITES))
+async def test_a_secret_is_redacted_wherever_it_is_posted(storage, slack, monkeypatch, site, param, call, kind, wrap):
+    secret = _secrets()[kind]
+    texts = await _caller_texts(slack, monkeypatch, call, wrap.format(secret))
+    assert not any(secret in text for text in texts)
+
