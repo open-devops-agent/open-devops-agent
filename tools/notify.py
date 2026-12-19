@@ -44,6 +44,9 @@ def _clip(text, limit: int) -> str:
 
 SLACK_TEXT_LIMIT = 3000  # Slack rejects a longer text object
 PENDING_COMMAND = "*Pending command:*\n```"
+# Notes on cut text ({} is the number of characters cut); the first is clip_output's marker.
+CUT_NOTE = "\n\u2026[truncated {} characters]\u2026"
+TOO_LONG_NOTE = "```\n\u2026[{} characters not shown; a command this long cannot be approved]"
 
 
 def slack_escape(text: str) -> str:
@@ -59,6 +62,12 @@ def slack_truncate(text: str, limit: int) -> str:
         if size > limit:
             return text[:index]
     return text
+
+
+def slack_cut(text: str, limit: int, note: str) -> str:
+    """Escaped head of text plus note naming how much was cut, together within limit."""
+    kept = slack_truncate(text, limit - len(note.format(len(text))))
+    return slack_escape(kept) + note.format(len(text) - len(kept))
 
 
 def mrkdwn_text(text: str) -> dict:
@@ -97,6 +106,10 @@ class SlackNotifier:
             return
 
         message = scrub_text(message)
+        # Escaped here only: the expiry notice stores `message` and re-posts it.
+        section = slack_escape(message)
+        if len(section) > SLACK_TEXT_LIMIT:
+            section = slack_cut(message, SLACK_TEXT_LIMIT, CUT_NOTE)
 
         emoji = "✅" if resolved else SEVERITY_EMOJI.get(severity, "ℹ️")
         status_text = "RESOLVED" if resolved else severity.upper()
@@ -111,15 +124,18 @@ class SlackNotifier:
             },
             {
                 "type": "section",
-                # Escaped here only: the expiry notice stores `message` and re-posts it.
-                "text": mrkdwn_text(slack_escape(slack_truncate(message, SLACK_TEXT_LIMIT))),
+                "text": mrkdwn_text(section),
             },
         ]
 
         shown_command = scrub_text(approval_command) if approval_command else ""
-        # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3).
-        approvable = bool(approval_command) and shown_command == approval_command
-        if requires_approval and approval_command and not approvable:
+        # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3)
+        # and see whole: Approve would otherwise run text the approver cannot see.
+        readable = bool(approval_command) and shown_command == approval_command
+        shown = neutralise_backticks(shown_command)
+        room = SLACK_TEXT_LIMIT - len(PENDING_COMMAND)
+        approvable = readable and len(slack_escape(shown)) + len("```") <= room
+        if requires_approval and approval_command and not readable:
             log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
             blocks.append({
                 "type": "section",
@@ -132,10 +148,10 @@ class SlackNotifier:
                 "type": "context",
                 "elements": [{"type": "mrkdwn", "text": UNAPPROVABLE_NOTE}],
             })
-        if requires_approval and approvable:
+        if requires_approval and readable:
             import base64
             encoded = base64.b64encode(approval_command.encode()).decode()
-            blocks.append({
+            buttons = {
                 "type": "actions",
                 "elements": [
                     {
@@ -165,15 +181,16 @@ class SlackNotifier:
                         ),
                     },
                 ],
-            })
-            shown = neutralise_backticks(scrub_text(approval_command))
-            shown = slack_truncate(shown, SLACK_TEXT_LIMIT - len(PENDING_COMMAND) - len("```"))
-            blocks.append({
-                "type": "section",
-                "text": mrkdwn_text(f"{PENDING_COMMAND}{slack_escape(shown)}```"),
-            })
+            }
+            if approvable:
+                blocks.append(buttons)
+                pending = f"{PENDING_COMMAND}{slack_escape(shown)}```"
+            else:
+                pending = PENDING_COMMAND + slack_cut(shown, room, TOO_LONG_NOTE)
+            blocks.append({"type": "section", "text": mrkdwn_text(pending)})
             expires_at = reference_expiry(approval_command)
-            if expires_at is not None:
+            # Only a request that can be answered is promised a notice when it expires.
+            if approvable and expires_at is not None:
                 blocks.append({
                     "type": "context",
                     "elements": [
