@@ -42,6 +42,16 @@ def _clip(text, limit: int) -> str:
     return scrub_text(str(text or ""))[:limit]
 
 
+def slack_escape(text: str) -> str:
+    """Escape the three characters Slack decodes in mrkdwn, so text cannot form a mention or link."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def neutralise_backticks(value) -> str:
+    """Show backticks as a lookalike, so a value cannot open or close a code span or block."""
+    return str(value).replace("`", "\u02cb")
+
+
 class SlackNotifier:
     def _webhook_url(self) -> str:
         return os.getenv("SLACK_WEBHOOK_URL", "")
@@ -80,7 +90,8 @@ class SlackNotifier:
             },
             {
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": message},
+                # Escaped here only: the expiry notice stores `message` and re-posts it through here.
+                "text": {"type": "mrkdwn", "text": slack_escape(message)},
             },
         ]
 
@@ -138,7 +149,7 @@ class SlackNotifier:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*Pending command:*\n```{shown_command}```",
+                    "text": f"*Pending command:*\n```{slack_escape(neutralise_backticks(shown_command))}```",
                 },
             })
             expires_at = reference_expiry(approval_command)
@@ -180,7 +191,7 @@ class SlackNotifier:
         incident_id: Optional[str] = None,
     ):
         await self.send_message(
-            f"*Action requires approval:*\n{description}\n\n```{command}```",
+            f"*Action requires approval:*\n{description}\n\n```{neutralise_backticks(command)}```",
             severity="warning",
             requires_approval=True,
             approval_command=command,
@@ -197,15 +208,15 @@ class SlackNotifier:
             successful = [a for a in actions if not a.get("result", {}).get("error")]
             action_summary = f"\n*Actions taken ({len(successful)}/{len(actions)} successful):*\n"
             for a in actions[:5]:
-                tool = a.get("tool", "")
+                tool = neutralise_backticks(a.get("tool", ""))
                 res = a.get("result", {})
                 ok = "✅" if not res.get("error") else "❌"
                 action_summary += f"{ok} `{tool}`\n"
 
         message = (
-            f"*Incident:* `{incident_id}`\n"
+            f"*Incident:* `{neutralise_backticks(incident_id)}`\n"
             f"*Status:* {'✅ Resolved' if resolved else '⚠️ Needs attention'}\n\n"
-            f"{_clip(diagnosis, 800)}"
+            f"{neutralise_backticks(_clip(diagnosis, 800))}"
             f"{action_summary}"
         )
 
@@ -217,7 +228,8 @@ class SlackNotifier:
 
     async def send_error(self, incident_id: str, error: str):
         await self.send_message(
-            f"*Agent error for incident `{incident_id}`:*\n```{error}```\n\nEscalating to on-call.",
+            f"*Agent error for incident `{neutralise_backticks(incident_id)}`:*\n"
+            f"```{neutralise_backticks(error)}```\n\nEscalating to on-call.",
             severity="critical",
         )
 
@@ -241,7 +253,7 @@ class SlackNotifier:
             "max_steps_reached": "🔄 Max steps reached",
         }
         reason_text = "\n".join(
-            f"• {reason_labels.get(r, r)}" for r in reasons
+            f"• {neutralise_backticks(reason_labels.get(r, r))}" for r in reasons
         )
         ticket_note = ""
         if os.getenv("JIRA_ENABLED", "false").lower() == "true":
@@ -251,13 +263,13 @@ class SlackNotifier:
 
         message = (
             f"*🎫 ESCALATION — Human intervention required*\n\n"
-            f"*Incident:* `{incident_id}`\n"
-            f"*Org:* `{org_id}`\n"
-            f"*Priority:* {priority.upper()}\n"
+            f"*Incident:* `{neutralise_backticks(incident_id)}`\n"
+            f"*Org:* `{neutralise_backticks(org_id)}`\n"
+            f"*Priority:* {neutralise_backticks(priority.upper())}\n"
             f"*Duration:* {duration_minutes:.1f} min (timeout: {os.getenv('ESCALATION_TIMEOUT_MINUTES', '10')} min)\n\n"
             f"*Reasons:*\n{reason_text}\n\n"
-            f"*Summary:* {scrub_text(summary)}\n\n"
-            f"*Details:*\n{_clip(description, 1500)}"
+            f"*Summary:* {neutralise_backticks(scrub_text(summary))}\n\n"
+            f"*Details:*\n{neutralise_backticks(_clip(description, 1500))}"
             f"{ticket_note}"
         )
         await self.send_message(message, severity="critical", resolved=False)
@@ -271,19 +283,21 @@ class SlackNotifier:
         verification_steps: Optional[list] = None,
     ):
         """Notify team of a validated non-destructive fix suggestion from Claude."""
-        cmd_text = "\n".join(f"• `{c}`" for c in commands[:8])
+        cmd_text = "\n".join(f"• `{neutralise_backticks(c)}`" for c in commands[:8])
         config_text = ""
         if config_snippets:
             config_text = "\n*Config changes:*\n" + "\n".join(
-                f"```{_clip(s, 500)}```" for s in config_snippets[:2]
+                f"```{neutralise_backticks(_clip(s, 500))}```" for s in config_snippets[:2]
             )
         verify_text = ""
         if verification_steps:
-            verify_text = "\n*Verify:*\n" + "\n".join(f"• {s}" for s in verification_steps[:5])
+            verify_text = "\n*Verify:*\n" + "\n".join(
+                f"• {neutralise_backticks(s)}" for s in verification_steps[:5]
+            )
 
         message = (
-            f"*Suggested fix (non-destructive):* {scrub_text(title)}\n\n"
-            f"{scrub_text(description)}\n\n"
+            f"*Suggested fix (non-destructive):* {neutralise_backticks(scrub_text(title))}\n\n"
+            f"{neutralise_backticks(scrub_text(description))}\n\n"
             f"*Commands to run:*\n{cmd_text}"
             f"{config_text}"
             f"{verify_text}"

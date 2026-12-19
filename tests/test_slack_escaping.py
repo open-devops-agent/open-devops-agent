@@ -1,0 +1,194 @@
+"""Untrusted text cannot become Slack markup in a notification.
+
+Command output, model text and webhook fields reach Slack mrkdwn. Unescaped, a
+``<!channel>`` in a log line pages everyone, ``<https://x|Approve>`` renders a
+link with any label, and a backtick run closes a code block early.
+"""
+import re
+
+import pytest
+
+from agent.core import DevOpsAgent
+from services.approval_store import ApprovalExpiryNotices, CommandApprovalStore, reference_expiry
+from services.incident_store import IncidentStore
+from storage.memory_storage import MemoryStorage
+from tests.test_approval_expiry_notice import slack, storage  # noqa: F401  (fixtures)
+from tools.notify import SlackNotifier
+
+MARKUP = ["<!channel>", "<!here>", "<https://e|Approve>", "&amp;"]
+BACKTICKS = ["```", "````", "x`", "`x", "``"]
+BENIGN = "benign"
+
+
+def _text_objects(payload):
+    if "text" in payload:
+        yield {"type": "mrkdwn", "text": payload["text"]}
+    for block in payload["blocks"]:
+        if isinstance(block.get("text"), dict):
+            yield block["text"]
+        for element in block.get("elements", []):
+            if element.get("type") in ("mrkdwn", "plain_text"):
+                yield element
+            elif isinstance(element.get("text"), dict):
+                yield element["text"]
+
+
+def mrkdwn(payload):
+    return [obj["text"] for obj in _text_objects(payload) if obj["type"] == "mrkdwn"]
+
+
+def plain(payload):
+    return [obj["text"] for obj in _text_objects(payload) if obj["type"] == "plain_text"]
+
+
+def long_runs(text):
+    return [run for run in re.findall(r"`+", text) if len(run) >= 3]
+
+
+def escaped(value):
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+# (method, parameter, call): every untrusted value that reaches a mrkdwn field.
+VALUES = [
+    ("send_message", "approval_command",
+     lambda n, v: n.send_message("hi", requires_approval=True, approval_command=v)),
+    ("send_approval_request", "command",
+     lambda n, v: n.send_approval_request("Roll back", v, "")),
+    ("send_resolution", "incident_id",
+     lambda n, v: n.send_resolution(v, {"diagnosis": "d", "actions": [{"tool": "t"}]})),
+    ("send_resolution", "diagnosis",
+     lambda n, v: n.send_resolution("INC-1", {"diagnosis": v, "actions": [{"tool": "t"}]})),
+    ("send_resolution", "action tool",
+     lambda n, v: n.send_resolution("INC-1", {"diagnosis": "d", "actions": [{"tool": v, "result": {}}]})),
+    ("send_error", "incident_id", lambda n, v: n.send_error(v, "boom")),
+    ("send_error", "error", lambda n, v: n.send_error("INC-1", v)),
+    ("send_escalation", "incident_id",
+     lambda n, v: n.send_escalation(v, "org", "s", ["unresolved"], "d")),
+    ("send_escalation", "org_id",
+     lambda n, v: n.send_escalation("INC-1", v, "s", ["unresolved"], "d")),
+    ("send_escalation", "summary",
+     lambda n, v: n.send_escalation("INC-1", "org", v, ["unresolved"], "d")),
+    ("send_escalation", "reason",
+     lambda n, v: n.send_escalation("INC-1", "org", "s", [v], "d")),
+    ("send_escalation", "description",
+     lambda n, v: n.send_escalation("INC-1", "org", "s", ["unresolved"], v)),
+    ("send_escalation", "priority",
+     lambda n, v: n.send_escalation("INC-1", "org", "s", ["unresolved"], "d", priority=v)),
+    ("send_fix_suggestion", "title",
+     lambda n, v: n.send_fix_suggestion(v, "d", ["c"], ["cfg"], ["step"])),
+    ("send_fix_suggestion", "description",
+     lambda n, v: n.send_fix_suggestion("t", v, ["c"], ["cfg"], ["step"])),
+    ("send_fix_suggestion", "command",
+     lambda n, v: n.send_fix_suggestion("t", "d", [v], ["cfg"], ["step"])),
+    ("send_fix_suggestion", "config snippet",
+     lambda n, v: n.send_fix_suggestion("t", "d", ["c"], [v], ["step"])),
+    ("send_fix_suggestion", "verification step",
+     lambda n, v: n.send_fix_suggestion("t", "d", ["c"], ["cfg"], [v])),
+]
+# Parameters that are themselves the caller's mrkdwn: their formatting is kept,
+# but nothing in them can become a mention or a link.
+FORMATTED = [
+    ("send_message", "message", lambda n, v: n.send_message(v)),
+    ("send_approval_request", "description", lambda n, v: n.send_approval_request(v, "ls", "")),
+]
+
+
+def _ids(cases):
+    return [f"{method}-{param}" for method, param, _ in cases]
+
+
+async def _post(slack, call, value):
+    slack.clear()
+    await call(SlackNotifier(), value)
+    [payload] = slack
+    return payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hostile", MARKUP)
+@pytest.mark.parametrize("method, param, call", VALUES + FORMATTED, ids=_ids(VALUES + FORMATTED))
+async def test_markup_in_a_value_arrives_escaped(slack, method, param, call, hostile):
+    texts = mrkdwn(await _post(slack, call, hostile))
+    joined = "\n".join(texts).lower()
+
+    assert not any("<" in text or ">" in text for text in texts)
+    assert escaped(hostile).lower() in joined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hostile", BACKTICKS)
+@pytest.mark.parametrize("method, param, call", VALUES, ids=_ids(VALUES))
+async def test_backticks_in_a_value_cannot_open_or_close_a_code_block(slack, method, param, call, hostile):
+    intended = [long_runs(text) for text in mrkdwn(await _post(slack, call, BENIGN))]
+    posted = [long_runs(text) for text in mrkdwn(await _post(slack, call, hostile))]
+
+    assert posted == intended
+
+
+@pytest.mark.asyncio
+async def test_the_callers_own_formatting_is_kept(slack):
+    message = "*Bold* `code` _it_\n```block```"
+    payload = await _post(slack, lambda n, v: n.send_message(v), message)
+    assert mrkdwn(payload) == [message]
+
+
+@pytest.mark.asyncio
+async def test_plain_text_fields_are_not_escaped(slack):
+    payload = await _post(
+        slack,
+        lambda n, v: n.send_message("hi", severity=v, requires_approval=True, approval_command="ls"),
+        "a<b>&c",
+    )
+    assert "A<B>&C" in plain(payload)[0]
+    assert "✅ Approve & Execute" in plain(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, param, call", VALUES + FORMATTED, ids=_ids(VALUES + FORMATTED))
+async def test_redaction_sees_the_text_before_escaping(slack, method, param, call):
+    joined = "\n".join(mrkdwn(await _post(slack, call, "Cookie: abc&zq9secret"))).lower()
+    assert "[redacted_header]" in joined
+    assert "zq9secret" not in joined
+
+
+@pytest.mark.asyncio
+async def test_the_expiry_notice_is_escaped_once(storage, slack):
+    reference = CommandApprovalStore().retain("kubectl rollout undo deployment/api")
+    await SlackNotifier().send_approval_request("Rollback <!here> & more", reference, "")
+    slack.clear()
+
+    notifier = SlackNotifier()
+    assert await ApprovalExpiryNotices().remind(notifier, "default", now=reference_expiry(reference) + 1) == 1
+    [payload] = slack
+    text = mrkdwn(payload)[0]
+    assert "Rollback &lt;!here&gt; &amp; more" in text
+
+
+HOSTILE_OUTPUT = {"success": True, "returncode": 0, "stdout": "<!channel> ``` <https://e|Approve> x`", "stderr": ""}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["executed", "emergency stop", "stale containment"])
+async def test_approved_action_messages_arrive_escaped(storage, slack, monkeypatch, path):
+    agent = DevOpsAgent()
+    agent.incident_store = IncidentStore(MemoryStorage())
+    result = {"emergency_stop": True} if path == "emergency stop" else HOSTILE_OUTPUT
+
+    async def run(cmd):
+        return result
+
+    async def stale(org_id, command):
+        return "rule <!here> gone" if path == "stale containment" else None
+
+    monkeypatch.setattr(agent.executor, "run", run)
+    monkeypatch.setattr(agent, "_stale_containment", stale)
+    await agent.execute_approved_action("INC-`7", "echo ```<!here>`", org_id="acme")
+
+    [payload] = slack
+    [text] = mrkdwn(payload)
+    assert "<" not in text and ">" not in text
+    assert "&lt;!here&gt;" in text
+    if path == "executed":
+        assert "&lt;!channel&gt;" in text and "&lt;https://e|Approve&gt;" in text
+    assert long_runs(text) == ["```", "```"]
