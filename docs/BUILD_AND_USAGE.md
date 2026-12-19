@@ -348,11 +348,20 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    environment:
+      - STORAGE_PROVIDER=local
+      - STORAGE_PATH=/app/data
     volumes:
       - ~/.kube:/home/appuser/.kube:ro
-      - ./documentation:/app/documentation
+      - agent_data:/app/data
     restart: unless-stopped
+
+volumes:
+  agent_data:
 ```
+
+The `agent_data` volume keeps the queue, audit logs, approvals and org credentials across
+restarts. MinIO is available with `docker compose --profile minio up -d`.
 
 ---
 
