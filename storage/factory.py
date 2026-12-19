@@ -12,8 +12,12 @@ from storage.memory_storage import MemoryStorage
 def get_storage() -> StorageProvider:
     provider = os.getenv("STORAGE_PROVIDER", "memory").lower().strip()
 
-    if provider in ("memory", "local", ""):
+    if provider in ("memory", ""):
         return MemoryStorage()
+
+    if provider == "local":
+        from storage.local_storage import LocalStorage
+        return LocalStorage(root=os.getenv("STORAGE_PATH") or "./data")
 
     bucket = os.getenv("STORAGE_BUCKET", os.getenv("STORAGE_CONTAINER", "devops-agent"))
 
@@ -49,5 +53,5 @@ def get_storage() -> StorageProvider:
 
     raise ValueError(
         f"Unknown STORAGE_PROVIDER={provider!r}. "
-        "Use: memory, s3, minio, gcs, azure"
+        "Use: memory, local, s3, minio, gcs, azure"
     )
