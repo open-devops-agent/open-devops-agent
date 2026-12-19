@@ -403,4 +403,5 @@ def resolve_org_credentials(org_id: str, org_config: Optional[OrgConfig] = None)
 def org_auto_apply(org_id: str, org_config: Optional[OrgConfig] = None) -> Dict[str, object]:
     """The org's effective AUTO_APPLY, its source (platform or org) and the platform ceiling."""
     org_config = org_config or OrgConfig()
+    # Stored value only: in dedicated ORG_ID mode from_env's AUTO_APPLY is the platform's own value anyway.
     return effective_auto_apply(org_config.get(org_id).get("AUTO_APPLY"))
