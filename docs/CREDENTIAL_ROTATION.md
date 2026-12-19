@@ -53,6 +53,16 @@ as `org_setting_refused`) instead of used:
   multicast, unspecified or reserved addresses. Loopback and private networks are refused too,
   unless the operator sets `ORG_URL_ALLOW_PRIVATE=true`, for a single-team install whose
   Prometheus, Jira or Ollama runs on the internal network.
+- **Tighten-only settings** can be stricter than the platform's, never looser:
+  - `AUTO_APPLY`: an org can always set `false`, but `true` only when `MAX_ORG_AUTO_APPLY=true`,
+    or, if that is unset, when the platform's own `AUTO_APPLY=true`. A stored `true` above that
+    ceiling is ignored: the org runs with auto-apply off.
+  - `ALLOWED_NAMESPACES`: the agent acts only on a namespace in both the platform's list and
+    the org's, so an org list can narrow the platform's but never widen it.
+
+  Every other key is the org's to set freely. `GET /status` shows the org's effective
+  `AUTO_APPLY`, whether it comes from the platform or the org, and the ceiling; so does each
+  incident's audit record (`auto_apply_effective`).
 
 Values from the server's own environment are not checked: they come from the operator.
 
