@@ -9,16 +9,17 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    # Queue, audit logs, approvals and org credentials are kept on the agent_data volume,
+    # so they survive restarts and image upgrades. To use MinIO instead, start it with
+    # `docker compose --profile minio up -d` and set STORAGE_PROVIDER=minio,
+    # STORAGE_ENDPOINT_URL=http://minio:9000, STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY
+    # and STORAGE_BUCKET=devops-agent here.
     environment:
-      - STORAGE_PROVIDER=minio
-      - STORAGE_ENDPOINT_URL=http://minio:9000
-      - STORAGE_ACCESS_KEY=minioadmin
-      - STORAGE_SECRET_KEY=minioadmin
-      - STORAGE_BUCKET=devops-agent
+      - STORAGE_PROVIDER=local
+      - STORAGE_PATH=/app/data
     volumes:
       - ~/.kube:/home/appuser/.kube:ro
-    depends_on:
-      - minio
+      - agent_data:/app/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -27,6 +28,7 @@ services:
       retries: 3
 
   minio:
+    profiles: ["minio"]
     image: minio/minio:latest
     command: server /data --console-address ":9001"
     ports:
@@ -40,6 +42,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  agent_data:
   minio_data:
 
   # Optional: local webhook proxy for testing with ngrok

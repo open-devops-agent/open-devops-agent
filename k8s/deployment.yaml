@@ -7,6 +7,9 @@ metadata:
     app: devops-ai-agent
 spec:
   replicas: 1
+  # The data volume (storage-pvc.yaml) is ReadWriteOnce: stop the old pod before starting the new one.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: devops-ai-agent
@@ -16,6 +19,8 @@ spec:
         app: devops-ai-agent
     spec:
       serviceAccountName: devops-ai-agent
+      securityContext:
+        fsGroup: 1000  # lets the agent user write to the data volume
       containers:
         - name: agent
           image: your-registry/devops-ai-agent:latest
@@ -50,3 +55,10 @@ spec:
             runAsUser: 1000
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: devops-ai-agent-data

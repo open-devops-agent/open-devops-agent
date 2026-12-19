@@ -24,6 +24,9 @@ data:
   ALLOWED_NAMESPACES: "default,staging"
   LOG_LEVEL: "INFO"
   PORT: "8000"
+  # Persistent storage on the devops-ai-agent-data volume (storage-pvc.yaml)
+  STORAGE_PROVIDER: "local"
+  STORAGE_PATH: "/app/data"
 
 ---
 # Create this secret separately with real values:
