@@ -1320,9 +1320,9 @@ class DevOpsAgent:
                         org_id, incident_id, "verification.json", verification
                     )
                     await self.notifier.send_message(
-                        f"*Fix verification — incident `{incident_id}`:* "
-                        f"`{verification.get('status', 'unknown')}`\n"
-                        f"```json\n{json.dumps(verification, indent=2)}\n```",
+                        f"*Fix verification — incident `{neutralise_backticks(incident_id)}`:* "
+                        f"`{neutralise_backticks(verification.get('status', 'unknown'))}`\n"
+                        f"```json\n{neutralise_backticks(json.dumps(verification, indent=2))}\n```",
                         severity="info" if verification.get("verified") else "warning",
                     )
                 if verification is not None and not verification.get("verified"):

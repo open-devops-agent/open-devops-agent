@@ -5,14 +5,22 @@ Command output, model text and webhook fields reach Slack mrkdwn. Unescaped, a
 link with any label, and a backtick run closes a code block early.
 """
 import re
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 
+import anthropic  # noqa: F401  (imported before the slack fixture swaps the HTTP client class)
 import pytest
 
+import tests.test_agent as agent_tests
 from agent.core import DevOpsAgent
 from services.approval_store import ApprovalExpiryNotices, CommandApprovalStore, reference_expiry
 from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
 from tests.test_approval_expiry_notice import slack, storage  # noqa: F401  (fixtures)
+from tools.argocd_tools import ArgoCDTools
+from tools.containment import ContainmentTools, remind_expired_blocks
+from tools.helm_tools import HelmTools
+from tools.k8s_tools import K8sTools
 from tools.notify import SlackNotifier
 
 MARKUP = ["<!channel>", "<!here>", "<https://e|Approve>", "&amp;"]
@@ -192,3 +200,129 @@ async def test_approved_action_messages_arrive_escaped(storage, slack, monkeypat
     if path == "executed":
         assert "&lt;!channel&gt;" in text and "&lt;https://e|Approve&gt;" in text
     assert long_runs(text) == ["```", "```"]
+
+
+FENCE_RUNS = ["```", "````"]
+
+
+class _Executor:
+    async def run(self, command, host=None, **limits):
+        return {"success": True, "returncode": 0, "stdout": "", "stderr": "", "command": command}
+
+
+async def _verification(monkeypatch, field, value):
+    verification = {"verified": True, "status": "success", "checks_performed": []}
+    incident_id = "INC-1"
+    if field == "incident_id":
+        incident_id = value
+    elif field == "status":
+        verification["status"] = value
+    else:
+        verification["checks_performed"] = [value]
+    monkeypatch.setattr("tools.fix_verifier.FixVerifier.verify_fix", AsyncMock(return_value=verification))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder")  # restored after the test; _agent() sets it
+    with patch("anthropic.Anthropic") as anthropic:
+        anthropic.return_value.messages.create.side_effect = agent_tests.TestFixVerification._script(
+            "Evidence: get_k8s_context showed OOMKilled on api-pod.\n"
+            "Restarted the deployment via run_kubectl; rollout complete.",
+            ("get_k8s_context", {"namespace": "production"}),
+            ("run_kubectl", {"command": "rollout restart deployment/api -n production"}),
+        )
+        agent, _ = agent_tests.TestFixVerification._agent()
+        agent.notifier = SlackNotifier()
+        await agent.run(
+            {"type": "k8s", "namespace": "production", "pod": "api-pod", "org_id": "test-org"},
+            incident_id=incident_id, resume=False,
+        )
+
+
+def _open_namespaces(monkeypatch, module):
+    # An empty ALLOWED_NAMESPACES turns the namespace check off.
+    monkeypatch.setattr(f"{module}.ALLOWED_NAMESPACES", set())
+    monkeypatch.setenv("ALLOWED_NAMESPACES", "")
+
+
+async def _k8s(monkeypatch, call, value):
+    _open_namespaces(monkeypatch, "tools.k8s_tools")
+    k8s = K8sTools()
+    k8s.executor = _Executor()
+    if call == "apply namespace":
+        await k8s.apply_manifest("kind: ConfigMap", dry_run=False, namespace=value, notifier=SlackNotifier())
+    elif call == "rollback deployment":
+        await k8s.rollback(value, "default", notifier=SlackNotifier())
+    else:
+        await k8s.rollback("api", value, notifier=SlackNotifier())
+
+
+async def _helm(monkeypatch, call, value):
+    _open_namespaces(monkeypatch, "tools.helm_tools")
+    helm = HelmTools()
+    release, namespace = (value, "default") if call.endswith("release") else ("api", value)
+    if call.startswith("rollback"):
+        await helm.rollback(release, namespace, notifier=SlackNotifier())
+    else:
+        await helm.upgrade(release, "charts/api", namespace, dry_run=False, notifier=SlackNotifier())
+
+
+async def _containment(monkeypatch, call, value):
+    monkeypatch.delenv("AGENT_EMERGENCY_STOP", raising=False)
+    monkeypatch.delenv("CONTAINMENT_PROTECTED_CIDRS", raising=False)
+    storage = MemoryStorage()
+    monkeypatch.setattr("storage.factory.get_storage", lambda: storage)
+    store = IncidentStore(storage=storage)
+    if call == "approval incident_id":
+        await ContainmentTools(_Executor(), SlackNotifier(), store).block_ip(value, "203.0.113.7", "gcp", "default")
+        return
+    await ContainmentTools(_Executor(), AsyncMock(), store).block_ip(value, "203.0.113.7", "aws", "acl-0abc")
+    later = datetime.now(timezone.utc) + timedelta(days=60)
+    await remind_expired_blocks(storage, SlackNotifier(), "default", now=later)
+
+
+async def _argocd(monkeypatch, call, value):
+    argocd = ArgoCDTools()
+    if call == "sync app_name":
+        await argocd.sync_application(value, dry_run=False, notifier=SlackNotifier())
+    elif call == "sync prune":
+        await argocd.sync_application("api", prune=value, dry_run=False, notifier=SlackNotifier())
+    elif call == "rollback app_name":
+        await argocd.rollback_application(value, revision="abc123", notifier=SlackNotifier())
+    else:
+        await argocd.rollback_application("api", revision=value, notifier=SlackNotifier())
+
+
+# (caller, value, call): untrusted values callers place in the mrkdwn they compose.
+CALLER_VALUES = [
+    ("verification", "incident_id", lambda m, v: _verification(m, "incident_id", v)),
+    ("verification", "status", lambda m, v: _verification(m, "status", v)),
+    ("verification", "result field", lambda m, v: _verification(m, "checks_performed", v)),
+    ("argocd", "sync app_name", lambda m, v: _argocd(m, "sync app_name", v)),
+    ("argocd", "sync prune", lambda m, v: _argocd(m, "sync prune", v)),
+    ("argocd", "rollback app_name", lambda m, v: _argocd(m, "rollback app_name", v)),
+    ("argocd", "rollback revision", lambda m, v: _argocd(m, "rollback revision", v)),
+    ("containment", "approval incident_id", lambda m, v: _containment(m, "approval incident_id", v)),
+    ("containment", "reminder incident_id", lambda m, v: _containment(m, "reminder incident_id", v)),
+    ("k8s", "apply namespace", lambda m, v: _k8s(m, "apply namespace", v)),
+    ("k8s", "rollback deployment", lambda m, v: _k8s(m, "rollback deployment", v)),
+    ("k8s", "rollback namespace", lambda m, v: _k8s(m, "rollback namespace", v)),
+    ("helm", "rollback release", lambda m, v: _helm(m, "rollback release", v)),
+    ("helm", "rollback namespace", lambda m, v: _helm(m, "rollback namespace", v)),
+    ("helm", "upgrade release", lambda m, v: _helm(m, "upgrade release", v)),
+    ("helm", "upgrade namespace", lambda m, v: _helm(m, "upgrade namespace", v)),
+]
+
+
+async def _caller_runs(slack, monkeypatch, call, value):
+    slack.clear()
+    await call(monkeypatch, value)
+    assert slack, "nothing was posted"
+    return [long_runs(text) for payload in slack for text in mrkdwn(payload)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hostile", FENCE_RUNS)
+@pytest.mark.parametrize("caller, param, call", CALLER_VALUES, ids=_ids(CALLER_VALUES))
+async def test_backticks_in_a_caller_value_cannot_open_or_close_a_code_block(
+    storage, slack, monkeypatch, caller, param, call, hostile
+):
+    intended = await _caller_runs(slack, monkeypatch, call, BENIGN)
+    assert await _caller_runs(slack, monkeypatch, call, hostile) == intended
