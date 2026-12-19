@@ -42,8 +42,12 @@ def _clip(text, limit: int) -> str:
     return slack_truncate(scrub_text(str(text or "")), limit)
 
 
+SLACK_TEXT_LIMIT = 3000  # Slack rejects a longer text object
+PENDING_COMMAND = "*Pending command:*\n```"
+
+
 def slack_escape(text: str) -> str:
-    """Escape the three characters Slack decodes in mrkdwn, so text cannot form a mention or link."""
+    """Escape the three characters Slack decodes in mrkdwn, so text cannot form a link."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
@@ -57,7 +61,12 @@ def slack_truncate(text: str, limit: int) -> str:
     return text
 
 
-def neutralise_backticks(value) -> str:
+def mrkdwn_text(text: str) -> dict:
+    """A mrkdwn text object Slack does not auto-parse: a bare @channel or @here stays text."""
+    return {"type": "mrkdwn", "text": text, "verbatim": True}
+
+
+def neutralise_backticks(value: object) -> str:
     """Show backticks as a lookalike, so a value cannot open or close a code span or block."""
     # FULLWIDTH GRAVE ACCENT is, like the backtick, not a word character: the scrubber's
     # \b-anchored patterns see the same boundaries whichever of the two surrounds a secret.
@@ -102,8 +111,8 @@ class SlackNotifier:
             },
             {
                 "type": "section",
-                # Escaped here only: the expiry notice stores `message` and re-posts it through here.
-                "text": {"type": "mrkdwn", "text": slack_escape(message)},
+                # Escaped here only: the expiry notice stores `message` and re-posts it.
+                "text": mrkdwn_text(slack_escape(slack_truncate(message, SLACK_TEXT_LIMIT))),
             },
         ]
 
@@ -157,26 +166,22 @@ class SlackNotifier:
                     },
                 ],
             })
+            shown = neutralise_backticks(scrub_text(approval_command))
+            shown = slack_truncate(shown, SLACK_TEXT_LIMIT - len(PENDING_COMMAND) - len("```"))
             blocks.append({
                 "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"*Pending command:*\n```{slack_escape(neutralise_backticks(shown_command))}```",
-                },
+                "text": mrkdwn_text(f"{PENDING_COMMAND}{slack_escape(shown)}```"),
             })
             expires_at = reference_expiry(approval_command)
             if expires_at is not None:
                 blocks.append({
                     "type": "context",
                     "elements": [
-                        {
-                            "type": "mrkdwn",
-                            "text": (
-                                f"⌛ Expires at {format_utc(expires_at)} "
-                                f"(in {format_duration(expires_at - int(time.time()))}). "
-                                "The channel is told if nobody answers by then."
-                            ),
-                        }
+                        mrkdwn_text(
+                            f"⌛ Expires at {format_utc(expires_at)} "
+                            f"(in {format_duration(expires_at - int(time.time()))}). "
+                            "The channel is told if nobody answers by then."
+                        )
                     ],
                 })
 
