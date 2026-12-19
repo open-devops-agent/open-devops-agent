@@ -89,6 +89,35 @@ class LocalStorage(StorageProvider):
         finally:
             _remove(tmp)
 
+    def consume_json_if_equal(self, key: str, expected: Any) -> bool:
+        """Remove the JSON object at key if it equals expected; True for the one caller that did.
+
+        The object is compared first, so a caller expecting something else never moves it. A
+        matching caller claims it by renaming it to a private name, which exactly one caller
+        (in any process) can do, then checks that the claimed file is still the expected one;
+        if another object replaced it in between, that object is put back and False returned.
+        """
+        path = self._path(key)
+        if not _json_equals(path, expected):
+            return False
+        directory = os.path.dirname(path)
+        fd, claimed = tempfile.mkstemp(dir=directory, prefix=_TMP_PREFIX)
+        os.close(fd)
+        try:
+            try:
+                os.replace(path, claimed)
+            except FileNotFoundError:
+                return False  # another caller consumed or deleted it first
+            if _json_equals(claimed, expected):
+                return True
+            try:
+                os.link(claimed, path)
+            except FileExistsError:
+                pass  # a newer object is already at the key; it supersedes the claimed one
+            return False
+        finally:
+            _remove(claimed)
+
     def get_bytes(self, key: str) -> Optional[bytes]:
         path = self._path(key)
         try:
@@ -151,6 +180,15 @@ def _make_dirs(path: str) -> None:
             raise
         return
     os.chmod(path, _DIR_MODE)
+
+
+def _json_equals(path: str, expected: Any) -> bool:
+    """Whether the file at path holds JSON equal to expected (False if missing or not JSON)."""
+    try:
+        with open(path, "rb") as handle:
+            return json.loads(handle.read().decode("utf-8")) == expected
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError, ValueError):
+        return False
 
 
 def _remove(path: str) -> None:

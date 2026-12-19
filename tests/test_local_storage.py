@@ -374,3 +374,90 @@ def test_listing_never_reports_files_outside_the_root(jail):
     assert store.list_keys("acme/data") == []
     assert store.list_keys("data") == []
     assert store.list_keys("out") == []
+
+
+# ─── consuming an approval payload ───────────────────────────────────────────
+
+APPROVAL = {"reference": "approval-1", "command": "kubectl rollout restart deploy/api"}
+
+
+def test_a_matching_consume_removes_the_object_and_leaves_no_file(store):
+    store.put_json("acme/approvals/a.json", APPROVAL)
+    assert store.consume_json_if_equal("acme/approvals/a.json", APPROVAL) is True
+    assert store.get_json("acme/approvals/a.json") is None
+    assert os.listdir(os.path.join(store.root, "acme/approvals")) == []
+    assert store.consume_json_if_equal("acme/approvals/a.json", APPROVAL) is False
+    assert store.consume_json_if_equal("acme/approvals/missing.json", APPROVAL) is False
+
+
+def test_a_mismatching_consume_never_moves_the_object(store, monkeypatch):
+    store.put_json("acme/approvals/a.json", APPROVAL)
+    before = store.get_bytes("acme/approvals/a.json")
+    moves = []
+    for name in ("replace", "rename", "link", "unlink"):
+        real = getattr(os, name)
+        def spy(*args, _real=real, _name=name):
+            moves.append(_name)
+            return _real(*args)
+
+        monkeypatch.setattr(local_storage.os, name, spy)
+    other = {**APPROVAL, "command": "rm -rf /srv"}
+    assert store.consume_json_if_equal("acme/approvals/a.json", other) is False
+    monkeypatch.undo()
+    assert moves == []
+    assert store.get_bytes("acme/approvals/a.json") == before
+    assert os.listdir(os.path.join(store.root, "acme/approvals")) == ["a.json"]
+
+
+def test_an_object_replaced_before_the_claim_is_put_back(store, monkeypatch):
+    """The compare passed, then another writer replaced the object before the rename."""
+    key = "acme/approvals/a.json"
+    store.put_json(key, APPROVAL)
+    replacement = {"consumed": True}
+    real_mkstemp = local_storage.tempfile.mkstemp
+    pending = [True]
+
+    def replace_then_mkstemp(*args, **kwargs):
+        if pending:
+            pending.clear()
+            store.put_json(key, replacement)
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(local_storage.tempfile, "mkstemp", replace_then_mkstemp)
+    assert store.consume_json_if_equal(key, APPROVAL) is False
+    monkeypatch.undo()
+    assert store.get_json(key) == replacement
+    assert os.listdir(os.path.join(store.root, "acme/approvals")) == ["a.json"]
+
+
+def _consume_in_another_process(root, key, expected, barrier, results):
+    store = LocalStorage(root=root)
+    barrier.wait(timeout=60)
+    results.put(store.consume_json_if_equal(key, expected))
+
+
+def test_exactly_one_process_consumes_a_payload(tmp_path):
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    store = LocalStorage(root=str(tmp_path / "data"))
+    key = "acme/approvals/a.json"
+    store.put_json(key, APPROVAL)
+    processes_count = 4
+    barrier, results = context.Barrier(processes_count), context.Queue()
+    processes = [
+        context.Process(
+            target=_consume_in_another_process,
+            args=(store.root, key, APPROVAL, barrier, results),
+        )
+        for _ in range(processes_count)
+    ]
+    for process in processes:
+        process.start()
+    outcomes = [results.get(timeout=120) for _ in processes]
+    for process in processes:
+        process.join(timeout=60)
+
+    assert sorted(outcomes) == [False] * (processes_count - 1) + [True]
+    assert store.get_json(key) is None
+    assert os.listdir(os.path.join(store.root, "acme/approvals")) == []
