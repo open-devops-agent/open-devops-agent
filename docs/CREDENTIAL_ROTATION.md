@@ -56,9 +56,11 @@ as `org_setting_refused`) instead of used:
 - **Tighten-only settings** can be stricter than the platform's, never looser:
   - `AUTO_APPLY`: an org can always set `false`, but `true` only when `MAX_ORG_AUTO_APPLY=true`,
     or, if that is unset, when the platform's own `AUTO_APPLY=true`. A stored `true` above that
-    ceiling is ignored: the org runs with auto-apply off.
-  - `ALLOWED_NAMESPACES`: the agent acts only on a namespace in both the platform's list and
-    the org's, so an org list can narrow the platform's but never widen it.
+    ceiling is ignored: the org runs with auto-apply off. Only `true` turns auto-apply on, and
+    `MAX_ORG_AUTO_APPLY=false` (or unset with `AUTO_APPLY` off) keeps every org's runs off,
+    whatever `AUTO_APPLY` says.
+  - `ALLOWED_NAMESPACES`: the namespace check passes a namespace only if it is in both the
+    platform's list and the org's, so an org list can narrow the platform's but never widen it.
 
   Every other key is the org's to set freely. `GET /status` shows the org's effective
   `AUTO_APPLY`, whether it comes from the platform or the org, and the ceiling; so does each
