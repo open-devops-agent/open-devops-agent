@@ -676,6 +676,23 @@ async def test_only_a_request_with_buttons_shows_or_tracks_an_expiry(storage, sl
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["approvable", *WITHHELD])
+async def test_a_message_not_asking_for_approval_shows_none(storage, slack, monkeypatch, reason):
+    # An approval command alone does not make a request: no buttons, Pending block, note or expiry.
+    tracked = []
+    monkeypatch.setattr("tools.notify.ApprovalExpiryNotices.track", lambda self, *a: tracked.append(a))
+    monkeypatch.setattr("tools.notify.reference_expiry", lambda command: 2_000_000_000)
+    command = WITHHELD.get(reason, lambda: "kubectl rollout undo deployment/api")()
+    slack.clear()
+    await SlackNotifier().send_message("FYI", approval_command=command)
+    [payload] = slack
+
+    assert [block["type"] for block in payload["blocks"]] == ["header", "section"]
+    assert mrkdwn(payload) == ["FYI"]
+    assert tracked == []
+
+
+@pytest.mark.asyncio
 async def test_a_cut_message_says_how_much_was_cut(storage, slack, monkeypatch):
     slack.clear()
     await SlackNotifier().send_message("a" * 5000)
