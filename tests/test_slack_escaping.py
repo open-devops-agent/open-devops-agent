@@ -19,7 +19,7 @@ from services.approval_store import ApprovalExpiryNotices, CommandApprovalStore,
 from services.incident_store import IncidentStore
 from services.pii_scrubber import scrub_text
 from storage.memory_storage import MemoryStorage
-from tests.test_approval_expiry_notice import slack, storage  # noqa: F401  (fixtures)
+from tests.test_approval_expiry_notice import context_texts, slack, storage  # noqa: F401  (slack, storage: fixtures)
 from tools.argocd_tools import ArgoCDTools
 from tools.containment import ContainmentTools, remind_expired_blocks
 from tools.helm_tools import HelmTools
@@ -592,10 +592,6 @@ SHOWN_WHOLE = {
 }
 
 
-def _notes(payload):
-    return [element["text"] for block in payload["blocks"] if block["type"] == "context" for element in block["elements"]]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", list(SHOWN_WHOLE))
 async def test_a_command_that_fits_is_shown_whole_with_one_note_for_its_reason(storage, slack, monkeypatch, reason):
@@ -608,7 +604,7 @@ async def test_a_command_that_fits_is_shown_whole_with_one_note_for_its_reason(s
     shown = escaped(scrub_text(command).replace("`", "\uff40"))
     assert f"{header}\n```{shown}```" in mrkdwn(payload)
     assert not any("not shown" in text for text in mrkdwn(payload))
-    assert _notes(payload) == notes
+    assert context_texts(payload) == notes
 
 
 def _escaped_length(char, length):
