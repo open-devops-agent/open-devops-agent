@@ -23,8 +23,10 @@ from tools.argocd_tools import ArgoCDTools
 from tools.containment import ContainmentTools, remind_expired_blocks
 from tools.helm_tools import HelmTools
 from tools.k8s_tools import K8sTools
+import tools.notify as notify
 from tools.notify import SlackNotifier
 
+BACKTICK_NOTE = getattr(notify, "BACKTICK_NOTE", "\0 missing note")
 MARKUP = ["<!channel>", "<!here>", "<https://e|Approve>", "&amp;"]
 BACKTICKS = ["```", "````", "x`", "`x", "``"]
 BENIGN = "benign"
@@ -135,7 +137,8 @@ async def test_markup_in_a_value_arrives_escaped(slack, method, param, call, hos
 @pytest.mark.parametrize("method, param, call", VALUES, ids=_ids(VALUES))
 async def test_backticks_in_a_value_cannot_open_or_close_a_code_block(slack, method, param, call, hostile):
     intended = [long_runs(text) for text in mrkdwn(await _post(slack, call, BENIGN))]
-    posted = [long_runs(text) for text in mrkdwn(await _post(slack, call, hostile))]
+    # A command with a backtick also gets a note saying why it has no buttons.
+    posted = [long_runs(text) for text in mrkdwn(await _post(slack, call, hostile)) if text != BACKTICK_NOTE]
 
     assert posted == intended
 
@@ -329,7 +332,8 @@ async def _caller_texts(slack, monkeypatch, call, value):
 
 
 async def _caller_runs(slack, monkeypatch, call, value):
-    return [long_runs(text) for text in await _caller_texts(slack, monkeypatch, call, value)]
+    texts = await _caller_texts(slack, monkeypatch, call, value)
+    return [long_runs(text) for text in texts if text != BACKTICK_NOTE]
 
 
 @pytest.mark.asyncio
@@ -483,19 +487,35 @@ def _button_commands(payload):
 
 @pytest.mark.asyncio
 async def test_the_buttons_carry_the_requested_command_unchanged(storage, slack, monkeypatch):
-    # Backticks are only shown as a lookalike; Approve must run exactly what was requested.
-    command = "kubectl exec api -- sh -c 'echo `date`'"
+    # Markup is only shown escaped; Approve must run exactly what was requested.
+    command = "kubectl exec api -- sh -c 'test -n \"$HOME\" && echo \"<ok> & done\"'"
     slack.clear()
     await SlackNotifier().send_approval_request("Check the clock", command, "")
     [payload] = slack
     assert _button_commands(payload) == [command, command]
+
+    # A backtick is only shown as a lookalike, so a command with one gets no buttons.
+    slack.clear()
+    await SlackNotifier().send_approval_request("Check the clock", "kubectl exec api -- sh -c 'echo `date`'", "")
+    [payload] = slack
+    assert _button_commands(payload) == []
 
     _open_namespaces(monkeypatch, "tools.helm_tools")
     slack.clear()
     result = await HelmTools().rollback("api`x", "default", notifier=SlackNotifier())
     [payload] = slack
     assert "`" in result["command"]
-    assert _button_commands(payload) == [result["command"], result["command"]]
+    assert _button_commands(payload) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hostile", BACKTICKS)
+@pytest.mark.parametrize("method, param, call", VALUES[:2], ids=_ids(VALUES[:2]))
+async def test_a_command_with_a_backtick_cannot_be_approved(storage, slack, method, param, call, hostile):
+    # Shown as a lookalike, a backtick would still run as shell command substitution.
+    payload = await _post(slack, call, hostile)
+    assert _button_commands(payload) == []
+    assert {"type": "mrkdwn", "text": BACKTICK_NOTE, "verbatim": True} in mrkdwn_objects(payload)
 
 
 FAITHFUL = "say \"hi\" it's *now* \u00e9 \u2713"
@@ -554,6 +574,7 @@ async def test_a_command_too_long_to_show_cannot_be_approved(storage, slack, mon
 WITHHELD = {
     "redacted": lambda: "kubectl get pods --token=" + _secrets()["github token"],
     "too long": lambda: "echo " + "a" * 3000,
+    "backtick": lambda: "kubectl exec api -- sh -c 'echo `date`'",
 }
 
 

@@ -36,6 +36,14 @@ UNAPPROVABLE_NOTE = (
     "run it yourself or ask for a version that does not embed the secret."
 )
 
+# Shown in place of the buttons when the approval command contains a backtick: the
+# approver sees a lookalike, but a shell runs the backtick as command substitution.
+BACKTICK_NOTE = (
+    "🔒 This command contains a backtick, which a shell runs as command substitution. "
+    "It is shown as \uff40 above, so it cannot be approved from Slack: what an approver "
+    "reads must be exactly what a button runs."
+)
+
 
 def _clip(text, limit: int) -> str:
     """Redact first, then shorten: a cut can split a secret so that no pattern matches it."""
@@ -129,12 +137,14 @@ class SlackNotifier:
         ]
 
         shown_command = scrub_text(approval_command) if approval_command else ""
-        # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3)
-        # and see whole: Approve would otherwise run text the approver cannot see.
+        # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3),
+        # exactly as it runs (no backtick shown as a lookalike) and whole: Approve would
+        # otherwise run text the approver cannot see.
         readable = bool(approval_command) and shown_command == approval_command
         shown = neutralise_backticks(shown_command)
         room = SLACK_TEXT_LIMIT - len(PENDING_COMMAND)
-        approvable = readable and len(slack_escape(shown)) + len("```") <= room
+        fits = len(slack_escape(shown)) + len("```") <= room
+        approvable = readable and "`" not in shown_command and fits
         if requires_approval and approval_command and not readable:
             log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
             blocks.append({
@@ -184,10 +194,14 @@ class SlackNotifier:
             }
             if approvable:
                 blocks.append(buttons)
+            if fits:
                 pending = f"{PENDING_COMMAND}{slack_escape(shown)}```"
             else:
                 pending = PENDING_COMMAND + slack_cut(shown, room, TOO_LONG_NOTE)
             blocks.append({"type": "section", "text": mrkdwn_text(pending)})
+            if "`" in shown_command:
+                log.warning("approval_buttons_withheld", reason="command_contains_backtick")
+                blocks.append({"type": "context", "elements": [mrkdwn_text(BACKTICK_NOTE)]})
             expires_at = reference_expiry(approval_command)
             # Only a request that can be answered is promised a notice when it expires.
             if approvable and expires_at is not None:
