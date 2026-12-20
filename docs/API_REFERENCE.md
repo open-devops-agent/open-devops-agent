@@ -647,9 +647,9 @@ and the confirmation message names the approver.
 If redaction changed anything (a password, token, key or other secret-looking text), the message
 has no Approve or Reject buttons and says why: an approver must be able to read everything a
 button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
-A command containing a backtick, which the message shows as `｀` but a shell runs as command
-substitution, and a command too long to show whole in one Slack text block (over 2,975 characters
-once `&`, `<` and `>` are escaped) get no buttons either, and the message says why.
+An approval command containing a backtick, which the message shows as `｀` but a shell runs as
+command substitution, and an approval command too long to show whole in one Slack text block (over
+2,975 characters once `&`, `<` and `>` are escaped) get no buttons either, and the message says why.
 
 **Rejection:** once a rejection has cancelled the approval, a later Approve click on that message runs
 nothing, with one exception below. The approver who clicks is told who rejected the request and when
