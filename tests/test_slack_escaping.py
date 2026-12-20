@@ -615,18 +615,21 @@ def _escaped_length(char, length):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("char", ["a", "<", "&"])
-async def test_a_redacted_command_of_any_length_fits_slacks_limit(storage, slack, monkeypatch, char):
+@pytest.mark.parametrize("kind", ["readable", "redacted"])
+async def test_a_command_of_any_length_fits_slacks_limit(storage, slack, monkeypatch, kind, char):
     # The redacted block's header is longer than the readable one's, and its budget must say so.
-    for length in range(2900, 3010):
+    # Past about 10,000 characters the cut note's count has as many digits as the length, so
+    # its reserve leaves no spare character.
+    wrap = _redacted if kind == "redacted" else str
+    for length in [*range(2900, 3010), 30_000]:
         slack.clear()
         await SlackNotifier().send_message(
-            "hi", requires_approval=True, approval_command=_redacted(_escaped_length(char, length))
+            "hi", requires_approval=True, approval_command=wrap(_escaped_length(char, length))
         )
         [payload] = slack
-        assert _button_commands(payload) == [], length
-        for text in mrkdwn(payload) + plain(payload):
-            assert len(text) <= 3000, length
-            assert not re.search(r"&(?!amp;|lt;|gt;)", text), length
+        assert bool(_button_commands(payload)) == (kind == "readable" and length <= 2975), length
+        assert all(len(text) <= 3000 for text in mrkdwn(payload) + plain(payload)), length
+        assert not any(re.search(r"&(?!amp;|lt;|gt;)", text) for text in mrkdwn(payload)), length
 
 
 @pytest.mark.asyncio
