@@ -697,6 +697,21 @@ async def test_a_cut_message_fills_the_limit(storage, slack, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("char", ["a", "<", "&"])
+@pytest.mark.parametrize("length", [3000, 3001])
+async def test_a_message_is_cut_only_when_it_does_not_fit(storage, slack, monkeypatch, length, char):
+    message = _escaped_length(char, length)
+    slack.clear()
+    await SlackNotifier().send_message(message)
+    [payload] = slack
+    [section] = mrkdwn(payload)
+    if length <= 3000:
+        assert section == escaped(message)
+    else:
+        assert len(section) <= 3000 and "[truncated " in section
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("char", ["a", "<", "&"])
 @pytest.mark.parametrize("length, approvable", [(2975, True), (2976, False)])
 async def test_the_longest_command_that_fits_can_be_approved(storage, slack, monkeypatch, length, approvable, char):
     # The limit counts escaped characters: `<` takes four, `&` five.
