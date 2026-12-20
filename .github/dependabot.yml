@@ -7,6 +7,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # init and analyze must be on the same version: CodeQL fails when they
+      # differ, so a PR that bumps only one of them can never pass (#277, #278).
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
 
   - package-ecosystem: "docker"
     directories:
