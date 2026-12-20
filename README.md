@@ -724,6 +724,8 @@ in directories it creates `0700`. In a container, mount a volume at `STORAGE_PAT
 `STORAGE_PATH`, so changing `STORAGE_PROVIDER=minio` to `local` there is the whole switch;
 `k8s/` mounts a PersistentVolumeClaim at `STORAGE_PATH`: set `STORAGE_PROVIDER=local` in the
 Secret to use it. The ConfigMap leaves the provider alone, so an existing Secret keeps its provider.
+On `local`, org credentials are plaintext JSON on the volume (mode `0600`) unless you set
+`ENCRYPT_CREDENTIALS=true` with a `CREDENTIALS_MASTER_KEY`; set both alongside `local`.
 Only one server can use a `local` directory; run more replicas on a cloud provider.
 `local` needs a filesystem with hard links (claims are published with `os.link`), so network
 shares without them are not supported.
