@@ -52,6 +52,7 @@ def _clip(text, limit: int) -> str:
 
 SLACK_TEXT_LIMIT = 3000  # Slack rejects a longer text object
 PENDING_COMMAND = "*Pending command:*\n```"
+PENDING_REDACTED = "*Pending command (redacted):*\n```"
 # Notes on cut text ({} is the number of characters cut); the first is clip_output's marker.
 CUT_NOTE = "\n\u2026[truncated {} characters]\u2026"
 TOO_LONG_NOTE = "```\n\u2026[{} characters not shown; a command this long cannot be approved]"
@@ -141,24 +142,12 @@ class SlackNotifier:
         # exactly as it runs (no backtick shown as a lookalike) and whole: Approve would
         # otherwise run text the approver cannot see.
         readable = bool(approval_command) and shown_command == approval_command
+        header = PENDING_COMMAND if readable else PENDING_REDACTED
         shown = neutralise_backticks(shown_command)
-        room = SLACK_TEXT_LIMIT - len(PENDING_COMMAND)
+        room = SLACK_TEXT_LIMIT - len(header)
         fits = len(slack_escape(shown)) + len("```") <= room
         approvable = readable and "`" not in shown_command and fits
-        if requires_approval and approval_command and not readable:
-            log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
-            blocks.append({
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"*Pending command (redacted):*\n```{shown_command}```",
-                },
-            })
-            blocks.append({
-                "type": "context",
-                "elements": [{"type": "mrkdwn", "text": UNAPPROVABLE_NOTE}],
-            })
-        if requires_approval and readable:
+        if requires_approval and approval_command:
             import base64
             encoded = base64.b64encode(approval_command.encode()).decode()
             buttons = {
@@ -195,11 +184,15 @@ class SlackNotifier:
             if approvable:
                 blocks.append(buttons)
             if fits:
-                pending = f"{PENDING_COMMAND}{slack_escape(shown)}```"
+                pending = f"{header}{slack_escape(shown)}```"
             else:
-                pending = PENDING_COMMAND + slack_cut(shown, room, TOO_LONG_NOTE)
+                pending = header + slack_cut(shown, room, TOO_LONG_NOTE)
             blocks.append({"type": "section", "text": mrkdwn_text(pending)})
-            if "`" in shown_command:
+            # One note says why there are no buttons; a redacted command's comes first.
+            if not readable:
+                log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
+                blocks.append({"type": "context", "elements": [mrkdwn_text(UNAPPROVABLE_NOTE)]})
+            elif "`" in shown_command:
                 log.warning("approval_buttons_withheld", reason="command_contains_backtick")
                 blocks.append({"type": "context", "elements": [mrkdwn_text(BACKTICK_NOTE)]})
             expires_at = reference_expiry(approval_command)

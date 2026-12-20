@@ -65,12 +65,19 @@ def escaped(value):
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _redacted(value):
+    """An approval command around value that scrub_text changes, so it is shown redacted."""
+    return f"{value} --token=" + _secrets()["github token"]
+
+
 # (method, parameter, call): every untrusted value that reaches a mrkdwn field.
 VALUES = [
     ("send_message", "approval_command",
      lambda n, v: n.send_message("hi", requires_approval=True, approval_command=v)),
     ("send_approval_request", "command",
      lambda n, v: n.send_approval_request("Roll back", v, "")),
+    ("send_message", "redacted approval_command",
+     lambda n, v: n.send_message("hi", requires_approval=True, approval_command=_redacted(v))),
     ("send_resolution", "incident_id",
      lambda n, v: n.send_resolution(v, {"diagnosis": "d", "actions": [{"tool": "t"}]})),
     ("send_resolution", "diagnosis",
@@ -551,6 +558,33 @@ async def test_a_secret_manifest_in_command_output_is_redacted(storage, slack, m
 
 def _pending_text(payload):
     return next(text for text in mrkdwn(payload) if text.startswith("*Pending command:*"))
+
+
+@pytest.mark.asyncio
+async def test_a_redacted_command_is_shown_escaped(storage, slack, monkeypatch):
+    slack.clear()
+    await SlackNotifier().send_message(
+        "hi", requires_approval=True, approval_command=_redacted("echo <!channel> ``` done")
+    )
+    [payload] = slack
+    [pending] = [text for text in mrkdwn(payload) if text.startswith("*Pending command (redacted):*")]
+
+    assert _button_commands(payload) == []
+    assert "&lt;!channel&gt;" in pending and "<" not in pending
+    assert long_runs(pending) == ["```", "```"]
+    assert all(obj.get("verbatim") is True for obj in mrkdwn_objects(payload))
+    assert {"type": "mrkdwn", "text": notify.UNAPPROVABLE_NOTE, "verbatim": True} in mrkdwn_objects(payload)
+
+
+@pytest.mark.asyncio
+async def test_a_redacted_command_of_any_length_fits_slacks_limit(storage, slack, monkeypatch):
+    # The redacted block's header is longer than the readable one's, and its budget must say so.
+    for padding in range(2900, 3010):
+        slack.clear()
+        await SlackNotifier().send_message("hi", requires_approval=True, approval_command=_redacted("a" * padding))
+        [payload] = slack
+        assert _button_commands(payload) == [], padding
+        assert all(len(text) <= 3000 for text in mrkdwn(payload) + plain(payload)), padding
 
 
 @pytest.mark.asyncio
