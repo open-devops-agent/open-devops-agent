@@ -24,10 +24,9 @@ data:
   ALLOWED_NAMESPACES: "default,staging"
   LOG_LEVEL: "INFO"
   PORT: "8000"
-  # Persistent storage on the devops-ai-agent-data volume (storage-pvc.yaml).
-  # envFrom reads this ConfigMap after the Secret, so these values override a STORAGE_PROVIDER
-  # set in the Secret: choose your provider here.
-  STORAGE_PROVIDER: "local"
+  # Where STORAGE_PROVIDER=local keeps its data: the devops-ai-agent-data volume (storage-pvc.yaml).
+  # Set STORAGE_PROVIDER in the Secret below (`local` to use that volume), not here: envFrom reads
+  # this ConfigMap after the Secret, so a STORAGE_PROVIDER here would override the Secret's.
   STORAGE_PATH: "/app/data"
 
 ---
@@ -37,4 +36,5 @@ data:
 #   --from-literal=SLACK_WEBHOOK_URL=https://hooks.slack.com/... \
 #   --from-literal=GITHUB_TOKEN=ghp_... \
 #   --from-literal=WEBHOOK_SECRET=your-random-secret \
+#   --from-literal=STORAGE_PROVIDER=local \
 #   -n devops-tools

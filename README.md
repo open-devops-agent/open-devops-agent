@@ -652,6 +652,7 @@ kubectl create secret generic agent-secrets \
   --from-literal=ANTHROPIC_API_KEY=your-key \
   --from-literal=GITHUB_TOKEN=your-token \
   --from-literal=SLACK_WEBHOOK_URL=your-webhook \
+  --from-literal=STORAGE_PROVIDER=local \
   -n devops-agent
 
 # Deploy the agent
@@ -721,7 +722,8 @@ all live in the storage backend chosen with `STORAGE_PROVIDER`:
 in directories it creates `0700`. In a container, mount a volume at `STORAGE_PATH`.
 `docker-compose.yml` runs the agent on MinIO and already mounts the `agent_data` volume at
 `STORAGE_PATH`, so changing `STORAGE_PROVIDER=minio` to `local` there is the whole switch;
-`k8s/` uses `local` on a PersistentVolumeClaim.
+`k8s/` mounts a PersistentVolumeClaim at `STORAGE_PATH`: set `STORAGE_PROVIDER=local` in the
+Secret to use it. The ConfigMap leaves the provider alone, so an existing Secret keeps its provider.
 Only one server can use a `local` directory; run more replicas on a cloud provider.
 `local` needs a filesystem with hard links (claims are published with `os.link`), so network
 shares without them are not supported.
