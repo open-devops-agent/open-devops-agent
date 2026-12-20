@@ -45,7 +45,7 @@ class TestSafeExecutor:
     @pytest.mark.asyncio
     async def test_blocks_unapproved_restart_when_auto_apply_false(self):
         self.executor.auto_apply = False
-        result = await self.executor.run_safe("kubectl rollout restart deployment/api -n prod")
+        result = await self.executor.run_safe("kubectl rollout restart deployment/api -n default")
         assert result.get("blocked") is True
         assert result.get("requires_approval") is True
 
@@ -56,7 +56,7 @@ class TestSafeExecutor:
                 returncode=0,
                 communicate=AsyncMock(return_value=(b"NAME   READY\npod-1   1/1", b"")),
             )
-            result = await self.executor.run_safe("kubectl get pods")
+            result = await self.executor.run_safe("kubectl get pods -n default")
             assert result.get("success") is True
 
 

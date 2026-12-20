@@ -372,18 +372,38 @@ class SafeExecutor:
         if classification == "blocked":
             return await self._permanently_blocked(command, never_allowed_reason(command) or "destructive", host)
 
+        # ALLOWED_NAMESPACES for every kubectl in the command (GHSA-g799-4cp3-9hqh).
+        from tools.k8s_tools import namespace_refusal
+        from tools.kubectl_scope import kubectl_scope_problem
+
+        scope = kubectl_scope_problem(command, namespace_refusal)
+        scope_reason = None
+        if scope and scope[0] == "blocked":
+            log.warning("kubectl_namespace_blocked", command=command, reason=scope[1])
+            return {
+                "blocked": True,
+                "success": False,
+                "requires_approval": False,
+                "command": command,
+                "error": scope[1],
+            }
+        if scope and classification in ("safe", "allowed"):
+            classification = "requires_approval"
+            scope_reason = scope[1]
+
         if is_emergency_stop_active() and classification != "safe":
             return emergency_stop_block()
 
         if classification == "requires_approval":
             # Always, whatever AUTO_APPLY says: AUTO_APPLY only covers "allowed".
             encoded = base64.b64encode(command.encode()).decode()
+            why = f" ({scope_reason})" if scope_reason else ""
             return {
                 "blocked": True,
                 "requires_approval": True,
                 "command": command,
                 "approval_payload": encoded,
-                "message": f"Command requires human approval: `{command}`",
+                "message": f"Command requires human approval{why}: `{command}`",
             }
 
         if classification == "allowed" and not self.auto_apply:

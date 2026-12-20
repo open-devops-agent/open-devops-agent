@@ -22,27 +22,29 @@ ALLOWED_NAMESPACES = set(
 )
 
 
+def namespace_refusal(namespace: str) -> Optional[str]:
+    """Why ``namespace`` is not allowed for the current org, or None.
+
+    The platform list is fixed at start-up; the org list is read per call so
+    each org's ALLOWED_NAMESPACES applies (#262). A namespace must pass both.
+    """
+    org_allowed = {
+        ns.strip() for ns in os.getenv("ALLOWED_NAMESPACES", "default").split(",") if ns.strip()
+    }
+    if ALLOWED_NAMESPACES and namespace not in ALLOWED_NAMESPACES:
+        return f"Namespace '{namespace}' not in ALLOWED_NAMESPACES: {sorted(ALLOWED_NAMESPACES)}"
+    if org_allowed and namespace not in org_allowed:
+        return f"Namespace '{namespace}' not in ALLOWED_NAMESPACES: {sorted(org_allowed)}"
+    return None
+
+
 class K8sTools:
     def __init__(self):
         self.executor = SafeExecutor()
 
     def _check_namespace(self, namespace: str) -> Optional[dict]:
-        # The platform list is fixed at start-up; the org list is read per call so
-        # each org's ALLOWED_NAMESPACES applies (#262). A namespace must pass both.
-        org_allowed = {
-            ns.strip() for ns in os.getenv("ALLOWED_NAMESPACES", "default").split(",") if ns.strip()
-        }
-        if ALLOWED_NAMESPACES and namespace not in ALLOWED_NAMESPACES:
-            return {
-                "blocked": True,
-                "error": f"Namespace '{namespace}' not in ALLOWED_NAMESPACES: {ALLOWED_NAMESPACES}",
-            }
-        if org_allowed and namespace not in org_allowed:
-            return {
-                "blocked": True,
-                "error": f"Namespace '{namespace}' not in ALLOWED_NAMESPACES: {org_allowed}",
-            }
-        return None
+        refusal = namespace_refusal(namespace)
+        return {"blocked": True, "error": refusal} if refusal else None
 
     async def apply_manifest(
         self,
@@ -64,7 +66,10 @@ class K8sTools:
             tmp_path = f.name
 
         ns_flag = f" -n {shlex.quote(namespace)}" if namespace else ""
-        needs_approval = not dry_run and not auto_apply
+        # Without a namespace the manifest's own metadata.namespace decides where it
+        # lands, so it is not auto-applied (GHSA-g799-4cp3-9hqh). With one, kubectl
+        # refuses objects that name a different namespace.
+        needs_approval = not dry_run and (not auto_apply or not namespace)
         try:
             # Without approval only a client-side dry run may reach kubectl.
             validate_only = dry_run or needs_approval
@@ -111,17 +116,12 @@ class K8sTools:
         }
 
     async def run_kubectl(self, command: str, auto_apply: bool = False) -> dict:
-        """Run a kubectl command with safety checks."""
-        full_cmd = f"kubectl {command}"
+        """Run a kubectl command with safety checks.
 
-        # Namespace check
-        if "-n " in command:
-            ns = command.split("-n ")[-1].split()[0]
-            blocked = self._check_namespace(ns)
-            if blocked:
-                return blocked
-
-        return await self.executor.run_safe(full_cmd)
+        run_safe checks the namespace of every kubectl invocation, whichever
+        spelling names it (GHSA-g799-4cp3-9hqh), for this tool and run_shell_command alike.
+        """
+        return await self.executor.run_safe(f"kubectl {command}")
 
     async def rollback(
         self,
