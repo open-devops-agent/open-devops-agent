@@ -27,6 +27,20 @@ SEVERITY_EMOJI = {
     "critical": "🔴",
 }
 
+# Shown in place of the buttons when the approval command contains text that
+# scrub_text redacts: the approver could not see everything the button would run.
+UNAPPROVABLE_NOTE = (
+    "🔒 This command contains text that looks like a secret, so it is shown redacted "
+    "above and cannot be approved from Slack: an approver must be able to read "
+    "everything a button runs. Check the full command where it was generated, and "
+    "run it yourself or ask for a version that does not embed the secret."
+)
+
+
+def _clip(text, limit: int) -> str:
+    """Redact first, then shorten: a cut can split a secret so that no pattern matches it."""
+    return scrub_text(str(text or ""))[:limit]
+
 
 class SlackNotifier:
     def _webhook_url(self) -> str:
@@ -70,7 +84,23 @@ class SlackNotifier:
             },
         ]
 
-        if requires_approval and approval_command:
+        shown_command = scrub_text(approval_command) if approval_command else ""
+        # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3).
+        approvable = bool(approval_command) and shown_command == approval_command
+        if requires_approval and approval_command and not approvable:
+            log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
+            blocks.append({
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"*Pending command (redacted):*\n```{shown_command}```",
+                },
+            })
+            blocks.append({
+                "type": "context",
+                "elements": [{"type": "mrkdwn", "text": UNAPPROVABLE_NOTE}],
+            })
+        if requires_approval and approvable:
             import base64
             encoded = base64.b64encode(approval_command.encode()).decode()
             blocks.append({
@@ -108,7 +138,7 @@ class SlackNotifier:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*Pending command:*\n```{scrub_text(approval_command)}```",
+                    "text": f"*Pending command:*\n```{shown_command}```",
                 },
             })
             expires_at = reference_expiry(approval_command)
@@ -136,7 +166,7 @@ class SlackNotifier:
                 log.error("Slack notification failed", error=str(e))
                 return
 
-        if requires_approval and reference_expiry(approval_command) is not None:
+        if requires_approval and approvable and reference_expiry(approval_command) is not None:
             try:
                 ApprovalExpiryNotices().track(approval_command, message)
             except Exception as e:
@@ -175,7 +205,7 @@ class SlackNotifier:
         message = (
             f"*Incident:* `{incident_id}`\n"
             f"*Status:* {'✅ Resolved' if resolved else '⚠️ Needs attention'}\n\n"
-            f"{scrub_text(diagnosis[:800])}"
+            f"{_clip(diagnosis, 800)}"
             f"{action_summary}"
         )
 
@@ -227,7 +257,7 @@ class SlackNotifier:
             f"*Duration:* {duration_minutes:.1f} min (timeout: {os.getenv('ESCALATION_TIMEOUT_MINUTES', '10')} min)\n\n"
             f"*Reasons:*\n{reason_text}\n\n"
             f"*Summary:* {scrub_text(summary)}\n\n"
-            f"*Details:*\n{scrub_text(description[:1500])}"
+            f"*Details:*\n{_clip(description, 1500)}"
             f"{ticket_note}"
         )
         await self.send_message(message, severity="critical", resolved=False)
@@ -245,7 +275,7 @@ class SlackNotifier:
         config_text = ""
         if config_snippets:
             config_text = "\n*Config changes:*\n" + "\n".join(
-                f"```{s[:500]}```" for s in config_snippets[:2]
+                f"```{_clip(s, 500)}```" for s in config_snippets[:2]
             )
         verify_text = ""
         if verification_steps:

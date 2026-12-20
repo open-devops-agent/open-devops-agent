@@ -640,6 +640,11 @@ and a warning is logged. Every approval, rejection and refusal is stored as an
 `approval-<timestamp>-<decision>.json` incident log with the Slack user ID and name and the command,
 and the confirmation message names the approver.
 
+**Commands that contain secrets:** the approval message shows the command with secrets redacted.
+If redaction changed anything (a password, token, key or other secret-looking text), the message
+has no Approve or Reject buttons and says why: an approver must be able to read everything a
+button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
+
 **Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
 300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after
 expiry gets an ephemeral "This approval expired at HH:MM UTC" reply, nothing runs, and the click is
