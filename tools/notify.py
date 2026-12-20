@@ -148,47 +148,46 @@ class SlackNotifier:
         fits = len(slack_escape(shown)) + len("```") <= room
         approvable = readable and "`" not in shown_command and fits
         if requires_approval and approval_command:
-            import base64
-            encoded = base64.b64encode(approval_command.encode()).decode()
-            buttons = {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "✅ Approve & Execute"},
-                        "style": "primary",
-                        "action_id": "approve_action",
-                        "value": json.dumps(
-                            {
-                                "org_id": current_org_id(),
-                                "incident_id": incident_id or "PENDING",
-                                "command": encoded,
-                            }
-                        ),
-                    },
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "❌ Reject"},
-                        "style": "danger",
-                        "action_id": "reject_action",
-                        "value": json.dumps(
-                            {
-                                "org_id": current_org_id(),
-                                "incident_id": incident_id or "PENDING",
-                                "command": encoded,
-                            }
-                        ),
-                    },
-                ],
-            }
             if approvable:
-                blocks.append(buttons)
+                import base64
+                encoded = base64.b64encode(approval_command.encode()).decode()
+                blocks.append({
+                    "type": "actions",
+                    "elements": [
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "✅ Approve & Execute"},
+                            "style": "primary",
+                            "action_id": "approve_action",
+                            "value": json.dumps(
+                                {
+                                    "org_id": current_org_id(),
+                                    "incident_id": incident_id or "PENDING",
+                                    "command": encoded,
+                                }
+                            ),
+                        },
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "❌ Reject"},
+                            "style": "danger",
+                            "action_id": "reject_action",
+                            "value": json.dumps(
+                                {
+                                    "org_id": current_org_id(),
+                                    "incident_id": incident_id or "PENDING",
+                                    "command": encoded,
+                                }
+                            ),
+                        },
+                    ],
+                })
             if fits:
                 pending = f"{header}{slack_escape(shown)}```"
             else:
                 pending = header + slack_cut(shown, room, TOO_LONG_NOTE)
             blocks.append({"type": "section", "text": mrkdwn_text(pending)})
-            # One note says why there are no buttons; a redacted command's comes first.
+            # One note says why there are no buttons; a redacted command gets only its own.
             if not readable:
                 log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
                 blocks.append({"type": "context", "elements": [mrkdwn_text(UNAPPROVABLE_NOTE)]})
