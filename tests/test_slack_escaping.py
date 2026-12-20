@@ -71,12 +71,15 @@ def _redacted(value):
     return f"{value} --token=" + _secrets()["github token"]
 
 
-# (method, parameter, call): every untrusted value that reaches a mrkdwn field.
-VALUES = [
+# (method, parameter, call): the approval commands a value reaches unredacted.
+APPROVAL_VALUES = [
     ("send_message", "approval_command",
      lambda n, v: n.send_message("hi", requires_approval=True, approval_command=v)),
     ("send_approval_request", "command",
      lambda n, v: n.send_approval_request("Roll back", v, "")),
+]
+# (method, parameter, call): every untrusted value that reaches a mrkdwn field.
+VALUES = APPROVAL_VALUES + [
     ("send_message", "redacted approval_command",
      lambda n, v: n.send_message("hi", requires_approval=True, approval_command=_redacted(v))),
     ("send_resolution", "incident_id",
@@ -518,7 +521,7 @@ async def test_the_buttons_carry_the_requested_command_unchanged(storage, slack,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hostile", BACKTICKS)
-@pytest.mark.parametrize("method, param, call", VALUES[:2], ids=_ids(VALUES[:2]))
+@pytest.mark.parametrize("method, param, call", APPROVAL_VALUES, ids=_ids(APPROVAL_VALUES))
 async def test_a_command_with_a_backtick_cannot_be_approved(storage, slack, method, param, call, hostile):
     # Shown as a lookalike, a backtick would still run as shell command substitution.
     payload = await _post(slack, call, hostile)
