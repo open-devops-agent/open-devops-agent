@@ -205,7 +205,9 @@ Liveness and readiness probe. It needs no token, so it reveals nothing about con
 
 Runtime status for operators. Needs a viewer, approver or admin token for the org (`org_id` query
 parameter, default `ORG_ID`), the same as `/audit`. `version` is the running release, the same as
-the version in the OpenAPI schema.
+the version in the OpenAPI schema. `auto_apply` is the platform's setting; `auto_apply_effective`
+is the org's: its `value`, its `source` (`platform` or `org`) and the `ceiling` that
+`MAX_ORG_AUTO_APPLY` sets (see [Credential rotation](CREDENTIAL_ROTATION.md#values-that-would-reach-outside-the-org)).
 
 **Response 200:**
 
@@ -214,6 +216,7 @@ the version in the OpenAPI schema.
   "status": "ok",
   "version": "1.6.5",
   "auto_apply": "false",
+  "auto_apply_effective": {"value": false, "source": "platform", "ceiling": false},
   "emergency_stop": false,
   "storage_provider": "memory",
   "org_id": "acme-corp",

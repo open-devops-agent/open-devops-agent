@@ -17,7 +17,7 @@ from uuid import uuid4
 import structlog
 
 from services.credential_crypto import unwrap_from_storage, wrap_for_storage
-from services.org_boundaries import boundary_problems, enforce_boundaries
+from services.org_boundaries import boundary_problems, cap_auto_apply, effective_auto_apply, enforce_boundaries
 from storage.base import StorageProvider
 from storage.factory import get_storage
 
@@ -397,4 +397,11 @@ def resolve_org_credentials(org_id: str, org_config: Optional[OrgConfig] = None)
     from_env = _env_credentials_for_org(org_id)
     merged = dict(from_env)
     merged.update(stored)
-    return merged
+    return cap_auto_apply(merged)
+
+
+def org_auto_apply(org_id: str, org_config: Optional[OrgConfig] = None) -> Dict[str, object]:
+    """The org's effective AUTO_APPLY, its source (platform or org) and the platform ceiling."""
+    org_config = org_config or OrgConfig()
+    # Stored value only: in dedicated ORG_ID mode from_env's AUTO_APPLY is the platform's own value anyway.
+    return effective_auto_apply(org_config.get(org_id).get("AUTO_APPLY"))
