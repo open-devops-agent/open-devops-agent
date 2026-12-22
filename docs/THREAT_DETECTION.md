@@ -136,10 +136,11 @@ Every request:
    The button stays usable for `CONTAINMENT_APPROVAL_TTL_SECONDS` (unset = `APPROVAL_TTL_SECONDS`).
 4. **Records** the action with its reverse command (`containment-<action>.json`). Its `status` says what
    happened to the request: `pending_approval`, `applied`, `failed`, `skipped` (see step 5), `rejected`
-   or `expired` (nobody approved it in time). `applied_at` is when the change finished, on `applied`
-   and `failed` records. A rejected request can still be approved until its approval expires, and then
-   shows how the run ended. The expiry of an IP block counts from `applied_at`, so a block that was
-   never applied gets no reminder.
+   or `expired` (the approval expired before the change ran). A `failed` change may have partly taken
+   effect, so check the target. `applied_at` is when the change finished, on `applied` and `failed`
+   records. A rejected request can still be approved until its approval expires, and then shows how the
+   run ended. The expiry of an IP block counts from `applied_at`, so a block that was never applied
+   gets no reminder.
 5. **Re-checks the target when approved** (`isolate_pod`, `cordon_node`, GCP `disable_access_key`). Before the change runs, a
    read-only `kubectl get` checks that the pod still exists and is not `Succeeded` or `Failed`, or that
    the node still exists and is not already cordoned. If not, the change is skipped, the approval is

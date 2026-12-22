@@ -516,7 +516,9 @@ def record_containment_outcome(
         if status in FINAL_STATUSES:
             storage.delete(key)
     except Exception as exc:
-        log.error("containment_status_not_saved", org_id=org_id, outcome=outcome, error=str(exc))
+        log.error(
+            "containment_status_not_saved", org_id=org_id, reference=reference, outcome=outcome, error=str(exc)
+        )
 
 
 def expire_open_records(storage, org_id: str) -> None:
