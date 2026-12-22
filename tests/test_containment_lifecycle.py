@@ -60,8 +60,8 @@ class Desk:
             raise self.result
         return await self.result() if callable(self.result) else self.result
 
-    def request(self, tool, **inputs):
-        context = {"org_id": "default", "incident_id": "INC-3"}
+    def request(self, tool, org_id="default", **inputs):
+        context = {"org_id": org_id, "incident_id": "INC-3"}
         result = asyncio.run(self.agent.execute_tool(tool, inputs, context))
         assert result.get("requires_approval") is True, result
         return result
@@ -76,8 +76,8 @@ class Desk:
     def sweep(self):
         return asyncio.run(server.run_containment_reminders())
 
-    def record(self):
-        [key] = [k for k in self.storage.list_keys("default/logs") if "/containment-" in k]
+    def record(self, org_id="default"):
+        [key] = [k for k in self.storage.list_keys(f"{org_id}/logs") if "/containment-" in k]
         return self.storage.get_json(key)
 
     def open_records(self):
@@ -120,6 +120,12 @@ def test_approved_change_is_applied(desk, clock):
     assert desk.changes == ["kubectl cordon node-7"]
 
 
+def test_approved_change_of_another_org_is_applied(desk):
+    request = desk.request("block_ip", org_id="acme", **BLOCK)
+    desk.approve(request, org_id="acme")
+    assert desk.record("acme")["status"] == "applied"
+
+
 def test_failed_change_is_failed(desk, clock):
     request = desk.request("block_ip", **BLOCK)
     desk.result = FAILED
@@ -154,6 +160,15 @@ def test_emergency_stop_leaves_the_request_open(desk, monkeypatch):
     monkeypatch.delenv("AGENT_EMERGENCY_STOP")
     desk.approve(request)
     assert desk.record()["status"] == "applied"
+
+
+def test_run_that_starts_after_the_approval_expired_is_not_failed(desk, clock):
+    request = desk.request("block_ip", **BLOCK)
+    clock.now += TTL
+    asyncio.run(desk.agent.execute_approved_action("PENDING", request["command"], org_id="default"))
+    [audit] = desk.agent.incident_store.list_approved_actions("default")
+    assert audit["outcome"] == "blocked"
+    assert desk.record()["status"] == "pending_approval"
 
 
 @pytest.mark.parametrize("click", ["approve", "reject"])
@@ -335,6 +350,24 @@ def test_storage_failure_does_not_hide_the_result(desk, monkeypatch, broken, sta
     assert "Approved action executed" in desk.channel.send_message.await_args.args[0]
     assert desk.record()["status"] == status
     assert len(desk.agent.incident_store.list_approved_actions("default")) == audited
+
+
+def test_run_whose_log_write_failed_is_not_expired_by_the_sweep(desk, clock, monkeypatch):
+    request = desk.request("block_ip", **BLOCK)
+    put_json = desk.storage.put_json
+
+    def failing_put(key, data):
+        if "/containment-" in key:
+            raise OSError("disk full")
+        return put_json(key, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desk.storage, "put_json", failing_put)
+        desk.approve(request)
+    assert len(desk.changes) == 1
+    clock.now += TTL
+    desk.sweep()
+    assert desk.record()["status"] != "expired"
 
 
 def test_storage_failure_does_not_replace_the_executor_error(desk, monkeypatch):

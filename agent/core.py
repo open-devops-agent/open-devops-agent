@@ -1589,7 +1589,11 @@ class DevOpsAgent:
             log.error(
                 "Could not record approved action", org_id=org_id, incident_id=incident_id, error=str(exc)
             )
-        record_containment_outcome(self.incident_store.storage, org_id, reference, outcome, finished)
+        try:
+            storage = self.incident_store.storage
+        except AttributeError:
+            return
+        record_containment_outcome(storage, org_id, reference, outcome, finished)
 
     async def _collect_context(self, context: dict) -> dict:
         """Enrich the incident context with collected data."""
