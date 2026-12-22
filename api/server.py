@@ -1481,7 +1481,7 @@ def _claim_approval(
         log.warning("approval_rejection_check_failed", org_id=org_id, error=str(exc))
         if is_reference:  # a rejected reference is spent, so it runs nothing anyway
             return None
-        return "⚠️ This request could not be checked, so nothing was run. Try again."
+        return "⚠️ This request could not be checked, so nothing was run by this click. Try again."
     if not earlier or earlier["decision"] != "rejected":
         return None
     return (

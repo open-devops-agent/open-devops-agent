@@ -72,6 +72,7 @@ from services.org_docs import OrgDocs
 from services.org_context import org_agent_credentials
 from services.metrics import record_llm_usage, record_threat_findings, record_tool_call, record_verification
 from services.pii_scrubber import scrub_dict, scrub_text, scrub_value
+from storage.base import StorageProvider
 
 log = structlog.get_logger()
 
@@ -1509,19 +1510,22 @@ class DevOpsAgent:
                 f"{status} for `{incident_id}`:\n```{command}```\nResult: {scrub_text(result.get('stdout', ''))}"
             )
 
-    async def _stale_containment(self, org_id: str, command: str) -> Optional[str]:
+    def _incident_storage(self) -> Optional[StorageProvider]:
         try:
-            storage = self.incident_store.storage
+            return self.incident_store.storage
         except AttributeError:
+            return None
+
+    async def _stale_containment(self, org_id: str, command: str) -> Optional[str]:
+        storage = self._incident_storage()
+        if storage is None:
             return None
         return await stale_containment_reason(self.executor, storage, org_id, command)
 
     def _delete_precheck(self, org_id: str, command: str) -> None:
-        try:
-            storage = self.incident_store.storage
-        except AttributeError:
-            return
-        delete_precheck(storage, org_id, command)
+        storage = self._incident_storage()
+        if storage is not None:
+            delete_precheck(storage, org_id, command)
 
     async def _skip_stale_containment(
         self,

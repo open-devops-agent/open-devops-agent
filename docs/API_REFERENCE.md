@@ -648,13 +648,14 @@ If redaction changed anything (a password, token, key or other secret-looking te
 has no Approve or Reject buttons and says why: an approver must be able to read everything a
 button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
 
-**Rejection:** once a rejection is saved, that request can never be approved. A later Approve click runs
-nothing, is stored with the decision `denied`, and gets an ephemeral reply that names who rejected the
-request and when. If the approval has expired by then, the click gets the expiry reply below instead.
-If storage fails while the name behind a rejected `agent-approval:…` reference is saved or looked up,
-the click can be answered as approved, but its approval is spent and nothing runs. A new request for
-the same command is not affected. The confirmation of a rejection says so if the approval could not be
-cancelled and may still be open, or if it was already used, so that the change may already have run.
+**Rejection:** once a rejection has cancelled the approval, a later Approve click on that message runs
+nothing for as long as storage keeps its records. An approver who clicks gets an ephemeral reply that
+names who rejected the request and when, and the click is stored with the decision `denied`; once the
+approval has expired, the click is answered and stored as expired instead (see below). If storage
+fails, the reply can differ, but still nothing runs. In-memory storage loses its records on restart,
+and a rejected button that holds the command itself then works again. If the approval has not expired
+but was already used or could not be cancelled, the confirmation of the first rejection says so. A new
+request for the same command is not affected.
 
 **Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
 300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after

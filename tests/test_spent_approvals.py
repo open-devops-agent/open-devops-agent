@@ -14,6 +14,7 @@ from services.approval_store import ApprovalExpiryNotices, CommandApprovalStore,
 from services.incident_store import IncidentStore
 from services.org_config import OrgConfig
 from services.org_context import org_credentials
+from storage.base import StorageProvider
 from storage.memory_storage import MemoryStorage
 from tests.test_approval_lifecycle import backend
 from tests.test_containment import READ_ONLY_PREFIXES
@@ -337,7 +338,7 @@ def test_raw_approve_that_cannot_be_checked_runs_nothing(desk, error):
         reply = desk.approve(COMMAND, container=message())
     assert desk.changes == []
     assert reply.get("response_type") == "ephemeral" and reply.get("replace_original") is False
-    assert "could not be checked" in reply["text"] and "nothing was run" in reply["text"]
+    assert "could not be checked" in reply["text"] and "nothing was run by this click" in reply["text"]
     assert desk.decisions() == ["denied"]
 
     assert desk.approve(COMMAND, container=message())["text"].startswith("✅ Approved")
@@ -351,6 +352,37 @@ def test_raw_reject_that_cannot_be_saved_says_so(desk, error):
     assert text.startswith("❌ Rejected by <@U_ALICE>")
     assert NOT_CANCELLED in text and "click Reject again" in text and "until" not in text
     assert desk.decisions() == ["rejected"]
+
+
+def test_damaged_raw_rejection_still_runs_nothing(desk):
+    desk.reject(COMMAND, container=message())
+    [key] = desk.storage.list_keys("default/message_decisions/")
+    desk.storage.put_json(key, None)
+    assert "could not be checked" in desk.approve(COMMAND, container=message())["text"]
+    assert desk.changes == []
+
+
+@pytest.mark.parametrize("error", STORAGE_ERRORS)
+def test_raw_reject_that_cannot_replace_an_approval_says_so(desk, error):
+    desk.approve(COMMAND, container=message())
+    with desk.failing("put_json", "/message_decisions/", error):
+        assert NOT_CANCELLED in desk.reject(COMMAND, container=message())
+
+
+def test_refused_approver_leaves_no_decision_on_the_message(desk, monkeypatch):
+    monkeypatch.setenv("SLACK_APPROVER_IDS", "U_ALICE")
+    reply = desk.approve(COMMAND, user_id="U_MALLORY", container=message())
+    assert "not an approver" in reply["text"]
+    assert_plain_rejection(desk.reject(COMMAND, container=message()))
+
+
+def test_raw_approve_needs_atomic_storage(desk, monkeypatch):
+    class CheckThenWrite(MemoryStorage):
+        put_json_if_absent = StorageProvider.put_json_if_absent
+
+    monkeypatch.setattr("storage.factory.get_storage", CheckThenWrite)
+    assert "could not be checked" in desk.approve(COMMAND, container=message())["text"]
+    assert desk.changes == []
 
 
 @pytest.mark.parametrize(
@@ -477,11 +509,12 @@ def test_check_is_deleted_once_the_approval_is_spent(desk, cordoned, changes):
     assert desk.prechecks() == []
 
 
+@pytest.mark.parametrize("error", STORAGE_ERRORS)
 @pytest.mark.parametrize("cordoned, changes, result", [(True, [], "skipped"), (False, [CORDON], "executed")])
-def test_check_that_cannot_be_deleted_does_not_hide_the_result(desk, cordoned, changes, result):
+def test_check_that_cannot_be_deleted_does_not_hide_the_result(desk, cordoned, changes, result, error):
     reference = desk.request("cordon_node", node="node-7")
     desk.node_cordoned = cordoned
-    with desk.failing("delete", "/containment_precheck/", OSError("connection reset")):
+    with desk.failing("delete", "/containment_precheck/", error):
         desk.approve(reference)
     assert desk.changes == changes
     assert len(desk.posted()) == 1 and result in desk.posted()[0]
