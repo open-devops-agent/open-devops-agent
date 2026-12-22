@@ -649,13 +649,14 @@ has no Approve or Reject buttons and says why: an approver must be able to read 
 button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
 
 **Rejection:** once a rejection has cancelled the approval, a later Approve click on that message runs
-nothing for as long as storage keeps its records. An approver who clicks gets an ephemeral reply that
-names who rejected the request and when, and the click is stored with the decision `denied`; once the
-approval has expired, the click is answered and stored as expired instead (see below). If storage
-fails, the reply can differ, but still nothing runs. In-memory storage loses its records on restart,
-and a rejected button that holds the command itself then works again. If the approval has not expired
-but was already used or could not be cancelled, the confirmation of the first rejection says so. A new
-request for the same command is not affected.
+nothing, with one exception below. The approver who clicks is told who rejected the request and when
+(stored as `denied`), or gets the expiry reply once it has expired. The first rejection's confirmation
+says if an unexpired approval was already used or could not be cancelled. A new request for the same
+command is not affected. If storage can't save or read who rejected a request, the click can be
+answered as approved, but still runs nothing. A button that holds the command itself (Kubernetes
+rollback, Helm, ArgoCD, some `notify_slack` requests) needs working storage: in an outage, Approve runs
+nothing and answers that the request could not be checked, or returns an HTTP error. After a restart
+with in-memory storage, such a button works again even if it was rejected.
 
 **Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
 300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after
