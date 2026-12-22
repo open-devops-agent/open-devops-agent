@@ -648,17 +648,25 @@ If redaction changed anything (a password, token, key or other secret-looking te
 has no Approve or Reject buttons and says why: an approver must be able to read everything a
 button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
 
+**Rejection:** once a rejection is saved, that request can never be approved. A later Approve click runs
+nothing, is stored with the decision `denied`, and gets an ephemeral reply that names who rejected the
+request and when. If the approval has expired by then, the click gets the expiry reply below instead.
+If storage fails while the name behind a rejected `agent-approval:…` reference is saved or looked up,
+the click can be answered as approved, but its approval is spent and nothing runs. A new request for
+the same command is not affected. The confirmation of a rejection says so if the approval could not be
+cancelled and may still be open, or if it was already used, so that the change may already have run.
+
 **Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
 300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after
 expiry gets an ephemeral "This approval expired at HH:MM UTC" reply, nothing runs, and the click is
 stored with the decision `expired`. Changing either setting does not affect buttons already sent: each
 reference carries its own expiry.
 
-The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If nobody
-approves it in time, the containment reminder loop (`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one
-"This approval expired unanswered" message to the channel with the request's summary; a used approval
-is never reported. An approval clicked 15 minutes or more after it was requested names its age in the
-confirmation ("requested 3h 40m ago; check it is still needed").
+The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If the
+approval is neither used nor cancelled by a rejection in time, the containment reminder loop
+(`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one "This approval expired unanswered" message to the
+channel with the request's summary. An approval clicked 15 minutes or more after it was requested names
+its age in the confirmation ("requested 3h 40m ago; check it is still needed").
 
 **Content-Type:** `application/x-www-form-urlencoded`
 

@@ -40,13 +40,14 @@ def rejection_value(org_id="org-a", incident_id="INC-1", command=COMMAND):
     )
 
 
-def post_action(client, action_id, value, user_id="U_ALICE", user_name="alice"):
+def post_action(client, action_id, value, user_id="U_ALICE", user_name="alice", **fields):
     body = urlencode(
         {
             "payload": json.dumps(
                 {
                     "user": {"id": user_id, "username": user_name},
                     "actions": [{"action_id": action_id, "value": value}],
+                    **fields,
                 }
             )
         }
