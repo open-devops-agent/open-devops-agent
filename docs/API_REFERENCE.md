@@ -572,8 +572,8 @@ Receive Datadog monitor alerts. Datadog must send the custom payload shown in th
 
 Only the `Triggered` and `Re-Triggered` transitions are queued, with `source: "datadog"`. Every tag that
 has a value becomes a label. `kube_namespace`, `pod_name` and `service` tags also set `namespace`, `pod`
-and `service`, and the `host` tag or else the hostname sets `node`. `severity` is `critical` for P1 and
-P2, `info` for P4 and P5, and otherwise `warning`.
+and `service`, and the `host` tag or else the hostname sets `node`, only when it is a host name.
+`severity` is `critical` for P1 and P2, `info` for P4 and P5, and otherwise `warning`.
 
 **Response 200:** `{"status": "queued", "incident_ids": ["..."]}`, or for any other transition
 `{"status": "ignored", "transition": "Recovered"}`.

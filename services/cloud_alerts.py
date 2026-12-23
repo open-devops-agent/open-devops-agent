@@ -55,6 +55,7 @@ def _cloud_type(name: str, labels: Dict[str, str], cloud: str) -> str:
 
 # ─── Datadog ──────────────────────────────────────────────────────────────────
 
+_HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _DATADOG_SEVERITY = {"P1": "critical", "P2": "critical", "P4": "info", "P5": "info"}
 
 
@@ -96,6 +97,7 @@ def datadog_alert(payload: Dict[str, Any]) -> CloudAlert:
     title = _text(payload.get("event_title"))
     tags = _text(payload.get("tags"))
     labels = {**_datadog_labels(tags), "alertname": title}
+    hosts = (labels.get("host", ""), _text(payload.get("hostname")))
     context = {
         "type": classify_issue(title, labels),
         "source": "datadog",
@@ -104,8 +106,8 @@ def datadog_alert(payload: Dict[str, Any]) -> CloudAlert:
         "namespace": labels.get("namespace"),
         "pod": labels.get("pod"),
         "service": labels.get("service"),
-        # As the other alert routes do; "host" would also make it a fix-verification target.
-        "node": labels.get("host") or _text(payload.get("hostname")) or None,
+        # use the host only when it is a host name
+        "node": next(filter(_HOST_NAME.fullmatch, hosts), None),
         "summary": title,
         "description": _text(payload.get("event_msg"))[:MAX_DESCRIPTION],
         "html_url": _text(payload.get("link")) or None,
@@ -224,8 +226,9 @@ def cloudwatch_alert(message: Dict[str, Any]) -> CloudAlert:
 
 _AZURE_SEVERITY = {"Sev0": "critical", "Sev1": "critical", "Sev3": "info", "Sev4": "info"}
 _AZURE_ID = re.compile(
-    r"/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/([^/]+/[^/]+)/([^/]+)(?:/(.+))?",
-    re.IGNORECASE,
+    r"/subscriptions/[^/]+/resourceGroups/([^/]+)"
+    r"/providers/([^/]+/[^/]+)/([A-Za-z0-9._()-]+)(?:/(.+))?",
+    re.IGNORECASE | re.ASCII,
 )
 # ARM type -> collectors/azure.py type. A function app is a site too, and is read as an app service.
 _AZURE_RESOURCES = {

@@ -539,6 +539,25 @@ def test_datadog_host_tag_beats_the_hostname(app):
     assert context["node"] == "web-1" and "host" not in context
 
 
+@pytest.mark.parametrize(
+    "tags, hostname, node",
+    [
+        ("host:web-1", "", "web-1"),
+        ("", "ip-10-0-0-1.ec2.internal", "ip-10-0-0-1.ec2.internal"),
+        ("host:-x", "", None),
+        ("host:a b", "", None),
+        ("", "-x", None),
+        ("", "a b", None),
+        ("host:-x", "web-1", "web-1"),
+        ("host:a b", "web-1", "web-1"),
+    ],
+)
+def test_datadog_uses_the_host_only_when_it_is_a_host_name(app, tags, hostname, node):
+    context = queued(app, "datadog", {**DATADOG, "tags": tags, "hostname": hostname})
+    assert context["node"] == node
+    assert context["labels"].get("host", "") == tags.removeprefix("host:")
+
+
 # ─── CloudWatch ───────────────────────────────────────────────────────────────
 
 
@@ -794,6 +813,14 @@ def test_azure_resource_ids_name_the_resource(app, path, resource_type):
     context = queued(app, "azure-monitor", azure(alertTargetIDs=[SUBSCRIPTION, target]))
     assert (context["resource_type"], context["resource_id"]) == (resource_type, "n")
     assert context["params"] == {"resource_group": "rg"}
+
+
+@pytest.mark.parametrize("name", ["a b", "a#b"])
+def test_azure_id_with_an_unusual_resource_name_has_no_resource(app, name):
+    target = f"{SUBSCRIPTION}/resourceGroups/rg/providers/Microsoft.Web/sites/{name}"
+    context = queued(app, "azure-monitor", azure(alertTargetIDs=[target]))
+    assert "resource_type" not in context and "params" not in context
+    assert context["alert_target_ids"] == [target]
 
 
 def test_azure_sql_database_id_names_the_database(app):
