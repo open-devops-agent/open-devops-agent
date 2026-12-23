@@ -36,10 +36,59 @@ UNAPPROVABLE_NOTE = (
     "run it yourself or ask for a version that does not embed the secret."
 )
 
+# Shown in place of the buttons when the approval command contains a backtick: the
+# approver sees a lookalike, but a shell runs the backtick as command substitution.
+BACKTICK_NOTE = (
+    "🔒 This command contains a backtick, which a shell runs as command substitution. "
+    "It is shown as \uff40 above, so it cannot be approved from Slack: what an approver "
+    "reads must be exactly what a button runs."
+)
+
 
 def _clip(text, limit: int) -> str:
     """Redact first, then shorten: a cut can split a secret so that no pattern matches it."""
-    return scrub_text(str(text or ""))[:limit]
+    return slack_truncate(scrub_text(str(text or "")), limit)
+
+
+SLACK_TEXT_LIMIT = 3000  # Slack rejects a longer text object
+PENDING_COMMAND = "*Pending command:*\n```"
+PENDING_REDACTED = "*Pending command (redacted):*\n```"
+# Notes on cut text ({} is the number of characters cut); the first is clip_output's marker.
+CUT_NOTE = "\n\u2026[truncated {} characters]\u2026"
+TOO_LONG_NOTE = "```\n\u2026[{} characters not shown; a command this long cannot be approved]"
+
+
+def slack_escape(text: str) -> str:
+    """Escape the three characters Slack decodes in mrkdwn, so text cannot form a link."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_truncate(text: str, limit: int) -> str:
+    """Longest prefix of text that still fits in limit characters once escaped; no entity is cut."""
+    size = 0
+    for index, char in enumerate(text):
+        size += len(slack_escape(char))
+        if size > limit:
+            return text[:index]
+    return text
+
+
+def slack_cut(text: str, limit: int, note: str) -> str:
+    """Escaped head of text plus note naming how much was cut, together within limit."""
+    kept = slack_truncate(text, limit - len(note.format(len(text))))
+    return slack_escape(kept) + note.format(len(text) - len(kept))
+
+
+def mrkdwn_text(text: str) -> dict:
+    """A mrkdwn text object Slack does not auto-parse: a bare @channel or @here stays text."""
+    return {"type": "mrkdwn", "text": text, "verbatim": True}
+
+
+def neutralise_backticks(value: object) -> str:
+    """Show backticks as a lookalike, so a value cannot open or close a code span or block."""
+    # FULLWIDTH GRAVE ACCENT is, like the backtick, not a word character: the scrubber's
+    # \b-anchored patterns see the same boundaries whichever of the two surrounds a secret.
+    return str(value).replace("`", "\uff40")
 
 
 class SlackNotifier:
@@ -66,6 +115,10 @@ class SlackNotifier:
             return
 
         message = scrub_text(message)
+        # Escaped here only: the expiry notice stores `message` and re-posts it.
+        section = slack_escape(message)
+        if len(section) > SLACK_TEXT_LIMIT:
+            section = slack_cut(message, SLACK_TEXT_LIMIT, CUT_NOTE)
 
         emoji = "✅" if resolved else SEVERITY_EMOJI.get(severity, "ℹ️")
         status_text = "RESOLVED" if resolved else severity.upper()
@@ -80,80 +133,78 @@ class SlackNotifier:
             },
             {
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": message},
+                "text": mrkdwn_text(section),
             },
         ]
 
         shown_command = scrub_text(approval_command) if approval_command else ""
-        # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3).
-        approvable = bool(approval_command) and shown_command == approval_command
-        if requires_approval and approval_command and not approvable:
-            log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
-            blocks.append({
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"*Pending command (redacted):*\n```{shown_command}```",
-                },
-            })
-            blocks.append({
-                "type": "context",
-                "elements": [{"type": "mrkdwn", "text": UNAPPROVABLE_NOTE}],
-            })
-        if requires_approval and approvable:
-            import base64
-            encoded = base64.b64encode(approval_command.encode()).decode()
-            blocks.append({
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "✅ Approve & Execute"},
-                        "style": "primary",
-                        "action_id": "approve_action",
-                        "value": json.dumps(
-                            {
-                                "org_id": current_org_id(),
-                                "incident_id": incident_id or "PENDING",
-                                "command": encoded,
-                            }
-                        ),
-                    },
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "❌ Reject"},
-                        "style": "danger",
-                        "action_id": "reject_action",
-                        "value": json.dumps(
-                            {
-                                "org_id": current_org_id(),
-                                "incident_id": incident_id or "PENDING",
-                                "command": encoded,
-                            }
-                        ),
-                    },
-                ],
-            })
-            blocks.append({
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"*Pending command:*\n```{shown_command}```",
-                },
-            })
+        # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3),
+        # exactly as it runs (no backtick shown as a lookalike) and whole: Approve would
+        # otherwise run text the approver cannot see.
+        readable = bool(approval_command) and shown_command == approval_command
+        header = PENDING_COMMAND if readable else PENDING_REDACTED
+        shown = neutralise_backticks(shown_command)
+        room = SLACK_TEXT_LIMIT - len(header)
+        fits = len(slack_escape(shown)) + len("```") <= room
+        approvable = readable and "`" not in shown_command and fits
+        if requires_approval and approval_command:
+            if approvable:
+                import base64
+                encoded = base64.b64encode(approval_command.encode()).decode()
+                blocks.append({
+                    "type": "actions",
+                    "elements": [
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "✅ Approve & Execute"},
+                            "style": "primary",
+                            "action_id": "approve_action",
+                            "value": json.dumps(
+                                {
+                                    "org_id": current_org_id(),
+                                    "incident_id": incident_id or "PENDING",
+                                    "command": encoded,
+                                }
+                            ),
+                        },
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "❌ Reject"},
+                            "style": "danger",
+                            "action_id": "reject_action",
+                            "value": json.dumps(
+                                {
+                                    "org_id": current_org_id(),
+                                    "incident_id": incident_id or "PENDING",
+                                    "command": encoded,
+                                }
+                            ),
+                        },
+                    ],
+                })
+            if fits:
+                pending = f"{header}{slack_escape(shown)}```"
+            else:
+                pending = header + slack_cut(shown, room, TOO_LONG_NOTE)
+            blocks.append({"type": "section", "text": mrkdwn_text(pending)})
+            # One note says why there are no buttons; a redacted command gets only its own.
+            if not readable:
+                log.warning("approval_buttons_withheld", reason="command_contains_redacted_text")
+                blocks.append({"type": "context", "elements": [mrkdwn_text(UNAPPROVABLE_NOTE)]})
+            elif "`" in shown_command:
+                log.warning("approval_buttons_withheld", reason="command_contains_backtick")
+                blocks.append({"type": "context", "elements": [mrkdwn_text(BACKTICK_NOTE)]})
             expires_at = reference_expiry(approval_command)
-            if expires_at is not None:
+            # Only a request that can be answered is promised a notice when it expires.
+            if approvable and expires_at is not None:
                 blocks.append({
                     "type": "context",
                     "elements": [
-                        {
-                            "type": "mrkdwn",
-                            "text": (
-                                f"⌛ Expires at {format_utc(expires_at)} "
-                                f"(in {format_duration(expires_at - int(time.time()))}). "
-                                "The channel is told if nobody answers by then."
-                            ),
-                        }
+                        mrkdwn_text(
+                            f"⌛ Expires at {format_utc(expires_at)} "
+                            f"(in {format_duration(expires_at - int(time.time()))}). "
+                            "The channel is told if nobody answers by then."
+                        )
                     ],
                 })
 
@@ -180,7 +231,7 @@ class SlackNotifier:
         incident_id: Optional[str] = None,
     ):
         await self.send_message(
-            f"*Action requires approval:*\n{description}\n\n```{command}```",
+            f"*Action requires approval:*\n{description}\n\n```{neutralise_backticks(command)}```",
             severity="warning",
             requires_approval=True,
             approval_command=command,
@@ -197,15 +248,15 @@ class SlackNotifier:
             successful = [a for a in actions if not a.get("result", {}).get("error")]
             action_summary = f"\n*Actions taken ({len(successful)}/{len(actions)} successful):*\n"
             for a in actions[:5]:
-                tool = a.get("tool", "")
+                tool = neutralise_backticks(a.get("tool", ""))
                 res = a.get("result", {})
                 ok = "✅" if not res.get("error") else "❌"
                 action_summary += f"{ok} `{tool}`\n"
 
         message = (
-            f"*Incident:* `{incident_id}`\n"
+            f"*Incident:* `{neutralise_backticks(incident_id)}`\n"
             f"*Status:* {'✅ Resolved' if resolved else '⚠️ Needs attention'}\n\n"
-            f"{_clip(diagnosis, 800)}"
+            f"{neutralise_backticks(_clip(diagnosis, 800))}"
             f"{action_summary}"
         )
 
@@ -217,7 +268,8 @@ class SlackNotifier:
 
     async def send_error(self, incident_id: str, error: str):
         await self.send_message(
-            f"*Agent error for incident `{incident_id}`:*\n```{error}```\n\nEscalating to on-call.",
+            f"*Agent error for incident `{neutralise_backticks(incident_id)}`:*\n"
+            f"```{neutralise_backticks(error)}```\n\nEscalating to on-call.",
             severity="critical",
         )
 
@@ -241,7 +293,7 @@ class SlackNotifier:
             "max_steps_reached": "🔄 Max steps reached",
         }
         reason_text = "\n".join(
-            f"• {reason_labels.get(r, r)}" for r in reasons
+            f"• {neutralise_backticks(reason_labels.get(r, r))}" for r in reasons
         )
         ticket_note = ""
         if os.getenv("JIRA_ENABLED", "false").lower() == "true":
@@ -251,13 +303,13 @@ class SlackNotifier:
 
         message = (
             f"*🎫 ESCALATION — Human intervention required*\n\n"
-            f"*Incident:* `{incident_id}`\n"
-            f"*Org:* `{org_id}`\n"
-            f"*Priority:* {priority.upper()}\n"
+            f"*Incident:* `{neutralise_backticks(incident_id)}`\n"
+            f"*Org:* `{neutralise_backticks(org_id)}`\n"
+            f"*Priority:* {neutralise_backticks(priority.upper())}\n"
             f"*Duration:* {duration_minutes:.1f} min (timeout: {os.getenv('ESCALATION_TIMEOUT_MINUTES', '10')} min)\n\n"
             f"*Reasons:*\n{reason_text}\n\n"
-            f"*Summary:* {scrub_text(summary)}\n\n"
-            f"*Details:*\n{_clip(description, 1500)}"
+            f"*Summary:* {neutralise_backticks(scrub_text(summary))}\n\n"
+            f"*Details:*\n{neutralise_backticks(_clip(description, 1500))}"
             f"{ticket_note}"
         )
         await self.send_message(message, severity="critical", resolved=False)
@@ -271,19 +323,21 @@ class SlackNotifier:
         verification_steps: Optional[list] = None,
     ):
         """Notify team of a validated non-destructive fix suggestion from Claude."""
-        cmd_text = "\n".join(f"• `{c}`" for c in commands[:8])
+        cmd_text = "\n".join(f"• `{neutralise_backticks(c)}`" for c in commands[:8])
         config_text = ""
         if config_snippets:
             config_text = "\n*Config changes:*\n" + "\n".join(
-                f"```{_clip(s, 500)}```" for s in config_snippets[:2]
+                f"```{neutralise_backticks(_clip(s, 500))}```" for s in config_snippets[:2]
             )
         verify_text = ""
         if verification_steps:
-            verify_text = "\n*Verify:*\n" + "\n".join(f"• {s}" for s in verification_steps[:5])
+            verify_text = "\n*Verify:*\n" + "\n".join(
+                f"• {neutralise_backticks(s)}" for s in verification_steps[:5]
+            )
 
         message = (
-            f"*Suggested fix (non-destructive):* {scrub_text(title)}\n\n"
-            f"{scrub_text(description)}\n\n"
+            f"*Suggested fix (non-destructive):* {neutralise_backticks(scrub_text(title))}\n\n"
+            f"{neutralise_backticks(scrub_text(description))}\n\n"
             f"*Commands to run:*\n{cmd_text}"
             f"{config_text}"
             f"{verify_text}"

@@ -55,7 +55,7 @@ from tools.argocd_tools import ArgoCDTools
 from tools.helm_tools import HelmTools
 from tools.iac_tools import IaCTools
 from tools.cloud_tools import CloudTools
-from tools.notify import SlackNotifier
+from tools.notify import SlackNotifier, neutralise_backticks
 from tools.fix_suggestions import validate_suggestion
 from tools.fix_verifier import FixVerifier
 from tools.disk_cleanup import DiskCleanup
@@ -1321,9 +1321,9 @@ class DevOpsAgent:
                         org_id, incident_id, "verification.json", verification
                     )
                     await self.notifier.send_message(
-                        f"*Fix verification — incident `{incident_id}`:* "
-                        f"`{verification.get('status', 'unknown')}`\n"
-                        f"```json\n{json.dumps(verification, indent=2)}\n```",
+                        f"*Fix verification — incident `{neutralise_backticks(incident_id)}`:* "
+                        f"`{neutralise_backticks(verification.get('status', 'unknown'))}`\n"
+                        f"```json\n{neutralise_backticks(json.dumps(verification, indent=2))}\n```",
                         severity="info" if verification.get("verified") else "warning",
                     )
                 if verification is not None and not verification.get("verified"):
@@ -1502,12 +1502,15 @@ class DevOpsAgent:
                 self._delete_precheck(org_id, command)
             if result.get("emergency_stop"):
                 await self.notifier.send_message(
-                    f"🛑 Emergency stop active — approved action blocked for `{incident_id}`:\n```{command}```"
+                    f"🛑 Emergency stop active — approved action blocked for `{neutralise_backticks(incident_id)}`:\n"
+                    f"```{neutralise_backticks(command)}```"
                 )
                 return
             status = "✅ Approved action executed" if result.get("success") else "❌ Approved action failed"
+            output = neutralise_backticks(scrub_text(result.get("stdout", "")))
             await self.notifier.send_message(
-                f"{status} for `{incident_id}`:\n```{command}```\nResult: {scrub_text(result.get('stdout', ''))}"
+                f"{status} for `{neutralise_backticks(incident_id)}`:\n"
+                f"```{neutralise_backticks(command)}```\nResult: {output}"
             )
 
     def _incident_storage(self) -> Optional[StorageProvider]:
@@ -1559,7 +1562,8 @@ class DevOpsAgent:
             None, started, duration,
         )
         await self.notifier.send_message(
-            f"⏭️ Approved containment skipped for `{incident_id}`: {message} {effect}\n```{command}```"
+            f"⏭️ Approved containment skipped for `{neutralise_backticks(incident_id)}`: {message} {effect}\n"
+            f"```{neutralise_backticks(command)}```"
         )
 
     def _record_approved_action(

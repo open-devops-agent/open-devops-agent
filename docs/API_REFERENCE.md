@@ -658,6 +658,9 @@ and the confirmation message names the approver.
 If redaction changed anything (a password, token, key or other secret-looking text), the message
 has no Approve or Reject buttons and says why: an approver must be able to read everything a
 button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
+An approval command containing a backtick, which the message shows as `｀` but a shell runs as
+command substitution, and an approval command too long to show whole in one Slack text block (over
+2,975 characters once `&`, `<` and `>` are escaped) get no buttons either, and the message says why.
 
 **Rejection:** once a rejection has cancelled the approval, a later Approve click on that message runs
 nothing, with one exception below. The approver who clicks is told who rejected the request and when
@@ -675,8 +678,8 @@ expiry gets an ephemeral "This approval expired at HH:MM UTC" reply, nothing run
 stored with the decision `expired`. Changing either setting does not affect buttons already sent: each
 reference carries its own expiry.
 
-The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If the
-approval is neither used nor cancelled by a rejection in time, the containment reminder loop
+An approval message with buttons shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)").
+If the approval is neither used nor cancelled by a rejection in time, the containment reminder loop
 (`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one "This approval expired unanswered" message to the
 channel with the request's summary. An approval clicked 15 minutes or more after it was requested names
 its age in the confirmation ("requested 3h 40m ago; check it is still needed").
