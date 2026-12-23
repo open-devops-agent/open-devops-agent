@@ -558,6 +558,27 @@ def test_datadog_uses_the_host_only_when_it_is_a_host_name(app, tags, hostname, 
     assert context["labels"].get("host", "") == tags.removeprefix("host:")
 
 
+@pytest.mark.parametrize(
+    "tag, field, value, used",
+    [
+        ("kube_namespace", "namespace", "shop-prod", True),
+        ("kube_namespace", "namespace", "-x", False),
+        ("kube_namespace", "namespace", "a b", False),
+        ("pod_name", "pod", "api-6d4cf56db6-x7k2p", True),
+        ("pod_name", "pod", "-x", False),
+        ("pod_name", "pod", "a b", False),
+        ("service", "service", "checkout-api", True),
+        ("service", "service", "getty@tty1", True),
+        ("service", "service", "-x", False),
+        ("service", "service", "a b", False),
+    ],
+)
+def test_datadog_uses_a_tag_value_only_when_it_is_a_name(app, tag, field, value, used):
+    context = queued(app, "datadog", {**DATADOG, "tags": f"{tag}:{value}"})
+    assert context[field] == (value if used else None)
+    assert context["labels"][tag] == context["labels"][field] == value
+
+
 # ─── CloudWatch ───────────────────────────────────────────────────────────────
 
 
@@ -815,7 +836,7 @@ def test_azure_resource_ids_name_the_resource(app, path, resource_type):
     assert context["params"] == {"resource_group": "rg"}
 
 
-@pytest.mark.parametrize("name", ["a b", "a#b"])
+@pytest.mark.parametrize("name", ["a b", "a#b", "a\u017fb"])
 def test_azure_id_with_an_unusual_resource_name_has_no_resource(app, name):
     target = f"{SUBSCRIPTION}/resourceGroups/rg/providers/Microsoft.Web/sites/{name}"
     context = queued(app, "azure-monitor", azure(alertTargetIDs=[target]))

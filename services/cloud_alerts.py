@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Pattern, Tuple
 
 from agent.classifier import classify_issue
 
@@ -55,7 +55,8 @@ def _cloud_type(name: str, labels: Dict[str, str], cloud: str) -> str:
 
 # ─── Datadog ──────────────────────────────────────────────────────────────────
 
-_HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]*")
 _DATADOG_SEVERITY = {"P1": "critical", "P2": "critical", "P4": "info", "P5": "info"}
 
 
@@ -69,6 +70,11 @@ def _datadog_labels(tags: str) -> Dict[str, str]:
         if tag in labels:
             labels[label] = labels[tag]
     return labels
+
+
+def _first_name(pattern: Pattern[str], *values: str) -> Optional[str]:
+    """The first value that is a name as a whole, or None."""
+    return next(filter(pattern.fullmatch, values), None)
 
 
 def _epoch_ms_to_iso(value: str) -> Optional[str]:
@@ -97,17 +103,15 @@ def datadog_alert(payload: Dict[str, Any]) -> CloudAlert:
     title = _text(payload.get("event_title"))
     tags = _text(payload.get("tags"))
     labels = {**_datadog_labels(tags), "alertname": title}
-    hosts = (labels.get("host", ""), _text(payload.get("hostname")))
     context = {
         "type": classify_issue(title, labels),
         "source": "datadog",
         "alertname": title,
         "severity": _DATADOG_SEVERITY.get(_text(payload.get("alert_priority")), "warning"),
-        "namespace": labels.get("namespace"),
-        "pod": labels.get("pod"),
-        "service": labels.get("service"),
-        # use the host only when it is a host name
-        "node": next(filter(_HOST_NAME.fullmatch, hosts), None),
+        "namespace": _first_name(_NAME, labels.get("namespace", "")),
+        "pod": _first_name(_NAME, labels.get("pod", "")),
+        "service": _first_name(_SERVICE_NAME, labels.get("service", "")),
+        "node": _first_name(_NAME, labels.get("host", ""), _text(payload.get("hostname"))),
         "summary": title,
         "description": _text(payload.get("event_msg"))[:MAX_DESCRIPTION],
         "html_url": _text(payload.get("link")) or None,
