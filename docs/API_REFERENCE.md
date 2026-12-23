@@ -669,6 +669,15 @@ confirmation ("requested 3h 40m ago; check it is still needed").
 | `X-Slack-Signature` | If `SLACK_SIGNING_SECRET` set | Slack `v0=` request signature |
 | `X-Slack-Request-Timestamp` | If `SLACK_SIGNING_SECRET` set | Unix seconds; rejected if more than 5 minutes from the server clock |
 
+**Replies:** each click carries a `response_url`. The server posts its reply there as JSON, in the
+background, and answers the click with an empty HTTP 200. When the request is answered with an error,
+such as HTTP 400 or 401, nothing is posted. Everyone in the channel sees the confirmation of an approval
+or a rejection; only the person who clicked sees any other posted reply. The approval message stays in
+the channel. The server needs outbound HTTPS to `hooks.slack.com` (`hooks.slack-gov.com` for GovSlack).
+If the post fails, the server logs a warning and still runs the approved command or the escalation. The
+server accepts only an HTTPS `response_url` on one of these two hosts, on port 443 and without a user
+name or password. If the URL is missing or refused, the reply is returned in the HTTP response body.
+
 **Form field:** `payload` — JSON string from Slack.
 
 Normally configured in your Slack app as the Interactivity Request URL. Slack sends both
