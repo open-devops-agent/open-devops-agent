@@ -65,7 +65,7 @@ OUTCOME_STATUS = {
     "rejected": "rejected",
     "expired": "expired",
 }
-FINAL_STATUSES = ("applied", "failed", "skipped")
+FINAL_STATUSES = ("applied", "failed")
 POD_PHASES_GONE = ("Succeeded", "Failed")
 # Evidence is stored, not sent to the model, so keep it whole (#206).
 EVIDENCE_TIMEOUT_SEC = int(os.getenv("EVIDENCE_TIMEOUT_SEC", "180"))
@@ -505,7 +505,7 @@ def record_containment_outcome(
         if status not in FINAL_STATUSES and record["status"] != "pending_approval":
             return
         record["status"] = status
-        if status in ("applied", "failed"):
+        if status in FINAL_STATUSES:
             record["applied_at"] = at.isoformat()
         if status == "applied" and record.get("duration_hours"):
             record["expires_at"] = (at + timedelta(hours=record["duration_hours"])).isoformat()
@@ -526,13 +526,16 @@ def expire_open_records(storage, org_id: str) -> None:
     """Mark requests whose approval lapsed as expired, and drop open records a day after that."""
     now = datetime.now(timezone.utc)
     for key in storage.list_keys(storage.org_prefix(org_id, OPEN_CATEGORY)):
-        entry = storage.get_json(key)
-        if not isinstance(entry, dict) or entry["expires_at"] > now.timestamp():
+        try:
+            entry = storage.get_json(key)
+            if not isinstance(entry, dict) or entry["expires_at"] > now.timestamp():
+                continue
+            if entry["record"]["status"] == "pending_approval":
+                record_containment_outcome(storage, org_id, entry["reference"], "expired", now)
+            elif entry["expires_at"] + OPEN_RETENTION_SECONDS <= now.timestamp():
+                storage.delete(key)
+        except (KeyError, ValueError, TypeError):
             continue
-        if entry["record"]["status"] == "pending_approval":
-            record_containment_outcome(storage, org_id, entry["reference"], "expired", now)
-        elif entry["expires_at"] + OPEN_RETENTION_SECONDS <= now.timestamp():
-            storage.delete(key)
 
 
 def precheck_key(storage, org_id: str, reference: str) -> Optional[str]:
