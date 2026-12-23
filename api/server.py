@@ -9,6 +9,7 @@ import binascii
 import functools
 import hashlib
 import hmac
+import html
 import inspect
 import json
 import os
@@ -20,8 +21,9 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import uuid4
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
+import httpx
 import structlog
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -60,6 +62,7 @@ from services import metrics
 from services.approval_store import (
     LATE_APPROVAL_SECONDS,
     ApprovalExpiryNotices,
+    CommandApprovalStore,
     format_duration,
     format_utc,
     reference_expiry,
@@ -69,10 +72,15 @@ from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
 from services.org_docs import OrgDocs
 from services.escalation import EscalationDecision, EscalationService, parse_queue_timestamp
-from services.org_config import CredentialValidationError, OrgConfig
+from services.org_config import CredentialValidationError, OrgConfig, org_auto_apply
 from services.org_context import org_agent_credentials, org_credentials
 from services.pii_scrubber import scrub_dict, scrub_text
-from tools.containment import remind_expired_blocks
+from tools.containment import (
+    expire_open_records,
+    prune_prechecks,
+    record_containment_outcome,
+    remind_expired_blocks,
+)
 from tools.notify import SlackNotifier
 from tools.safety import is_emergency_stop_active
 
@@ -131,10 +139,20 @@ def _save_incident_docs(org_id: str, incident_id: str, context: dict, result: di
         log.warning("incident_docs_failed", id=incident_id, error=str(exc))
 
 
+def _org_auto_apply(org_id: str) -> Optional[dict]:
+    """The org's effective AUTO_APPLY for /status and incident records, or None if its config can't be read."""
+    try:
+        return org_auto_apply(org_id, org_config)
+    except Exception as exc:  # reporting must never fail the incident or the status call
+        log.warning("auto_apply_effective_failed", org_id=org_id, error=str(exc))
+        return None
+
+
 async def _process_incident_with_org_creds(
     entry: dict, incident_id: str, org_id: str, context: dict, started_at
 ):
     result = None
+    auto_apply = _org_auto_apply(org_id)
     processing_started = time.monotonic()
 
     try:
@@ -171,6 +189,7 @@ async def _process_incident_with_org_creds(
             "escalated": decision.should_escalate,
             "escalation_reasons": decision.reasons,
             "escalation": escalation_outcome,
+            "auto_apply_effective": auto_apply,
         })
         incident_store.save_audit(org_id, incident_id, audit_entry)
         incident_queue.mark_completed(org_id, incident_id, result)
@@ -217,6 +236,7 @@ async def _process_incident_with_org_creds(
             "escalated": decision.should_escalate,
             "escalation_reasons": decision.reasons,
             "escalation": escalation_outcome,
+            "auto_apply_effective": auto_apply,
         }))
 
 
@@ -288,6 +308,8 @@ async def run_containment_reminders() -> int:
                 notifier = SlackNotifier()
                 sent += await remind_expired_blocks(incident_store.storage, notifier, org_id)
                 sent += await ApprovalExpiryNotices().remind(notifier, org_id)
+                prune_prechecks(incident_store.storage, org_id)
+                expire_open_records(incident_store.storage, org_id)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -370,6 +392,30 @@ def _ensure_storage_is_shared(lock_handle) -> None:
         )
 
 
+def _ensure_storage_is_persistent(storage) -> None:
+    """Warn that in-memory storage is lost on restart; refuse it in production (#196).
+
+    The queue, audit logs, approvals and org credentials all live in storage, so a
+    production server on MemoryStorage loses them on every restart or redeploy.
+    ALLOW_EPHEMERAL_STORAGE=true accepts that loss explicitly.
+    """
+    if not isinstance(storage, MemoryStorage):
+        return
+    log.warning(
+        "STORAGE_PROVIDER=memory: the incident queue, audit logs, approvals and org credentials "
+        "are lost on restart. Set STORAGE_PROVIDER=local (with STORAGE_PATH) or a cloud provider."
+    )
+    production = os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+    allowed = os.getenv("ALLOW_EPHEMERAL_STORAGE", "false").strip().lower() in ("true", "1", "yes")
+    if production and not allowed:
+        raise RuntimeError(
+            "Refusing to start with in-memory storage (STORAGE_PROVIDER=memory) in production "
+            "(ENVIRONMENT=production): every restart would lose the incident queue, audit logs, "
+            "approvals and org credentials. Set STORAGE_PROVIDER=local|s3|gcs|azure|minio, or "
+            "ALLOW_EPHEMERAL_STORAGE=true to accept the loss."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _queue_worker_task, _retention_task, _containment_task, _background_lock_handle, _queue_running
@@ -381,6 +427,7 @@ async def lifespan(app: FastAPI):
     _warn_missing_webhook_secrets()
     _background_lock_handle = acquire_background_worker_lock()
     try:
+        _ensure_storage_is_persistent(incident_store.storage)
         _ensure_storage_is_shared(_background_lock_handle)
         incident_queue.adopt_legacy_reviews()
         if _background_lock_handle is None:
@@ -682,6 +729,7 @@ async def status(org_id: Optional[str] = None, authorization: Optional[str] = He
         "status": "ok",
         "version": app.version,
         "auto_apply": os.getenv("AUTO_APPLY", "false"),
+        "auto_apply_effective": _org_auto_apply(org),
         "emergency_stop": is_emergency_stop_active(),
         "storage_provider": os.getenv("STORAGE_PROVIDER", "memory"),
         "org_id": org,
@@ -1318,8 +1366,71 @@ async def manual_trigger(
     return {"status": "queued", "incident_id": incident_id, "context": context}
 
 
+def _slack_response_url(value: Any) -> Optional[httpx.URL]:
+    """The click's ``response_url`` if it is Slack's, else None: an unsigned payload can name any host."""
+    if value is None:
+        return None
+    try:
+        url = httpx.URL(value)
+    except (TypeError, ValueError, httpx.InvalidURL):
+        url = None
+    if (
+        url is None
+        or url.scheme != "https"
+        or url.raw_host not in (b"hooks.slack.com", b"hooks.slack-gov.com")
+        or url.userinfo
+        or url.port not in (None, 443)
+    ):
+        log.warning("slack_response_url_refused")
+        return None
+    return url
+
+
+def _slack_literal(value: str) -> str:
+    """``value`` redacted and escaped, so it adds no mention, labelled link or end of a code span."""
+    return html.escape(scrub_text(value), quote=False).replace("`", "\uff40")
+
+
+async def _post_slack_reply(url: httpx.URL, reply: dict) -> None:
+    """Post a button reply. A failure is only logged: the approved work is queued behind this."""
+    try:
+        async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+            response = await client.post(url, json=reply)
+        if not response.is_success:
+            log.warning("slack_reply_failed", status_code=response.status_code)
+    except Exception as exc:  # its message can contain the URL, which lets anyone post
+        log.warning("slack_reply_failed", error_type=type(exc).__name__)
+
+
 @app.post("/slack/action")
 async def slack_action(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_slack_signature: str = Header(None, alias="X-Slack-Signature"),
+    x_slack_request_timestamp: str = Header(None, alias="X-Slack-Request-Timestamp"),
+):
+    """Handle a button click; Slack shows a reply to a Block Kit button only through its ``response_url``."""
+    work = BackgroundTasks()
+    response = await _handle_slack_action(request, work, x_slack_signature, x_slack_request_timestamp)
+
+    from urllib.parse import parse_qs
+    payload = json.loads(parse_qs((await request.body()).decode()).get("payload", ["{}"])[0])
+    url = _slack_response_url(payload.get("response_url"))
+    if url is not None:
+        action_id = payload.get("actions", [{}])[0].get("action_id", "")
+        reply = {
+            # Only a default: a refused or expired click's reply brings its own response_type, which wins.
+            "response_type": "in_channel" if action_id in ("approve_action", "reject_action") else "ephemeral",
+            "replace_original": False,
+            **json.loads(response.body),
+        }
+        background_tasks.add_task(_post_slack_reply, url, reply)
+        response = Response(status_code=200)
+    background_tasks.add_task(work)
+    return response
+
+
+async def _handle_slack_action(
     request: Request,
     background_tasks: BackgroundTasks,
     x_slack_signature: str = Header(None, alias="X-Slack-Signature"),
@@ -1407,6 +1518,12 @@ async def slack_action(
                     ),
                 }
             )
+        refusal = _claim_approval(org_id, cmd, _slack_message(payload), actor_id)
+        if refusal:
+            _record_slack_decision(org_id, incident_id, "denied", actor_id, actor_name, cmd)
+            return JSONResponse(
+                {"response_type": "ephemeral", "replace_original": False, "text": refusal}
+            )
         _record_slack_decision(org_id, incident_id, "approved", actor_id, actor_name, cmd)
         background_tasks.add_task(
             agent.execute_approved_action,
@@ -1416,7 +1533,12 @@ async def slack_action(
             approved_by={"slack_user_id": actor_id, "slack_user_name": actor_name},
         )
         return JSONResponse(
-            {"text": f"✅ Approved by <@{actor_id}>{late_approval_note(org_id, cmd)}. Executing: `{cmd}`"}
+            {
+                "text": (
+                    f"✅ Approved by <@{actor_id}>{late_approval_note(org_id, cmd)}. "
+                    f"Executing: `{_slack_literal(cmd)}`"
+                )
+            }
         )
 
     elif action_id == "reject_action":
@@ -1457,23 +1579,93 @@ async def slack_action(
                     ),
                 }
             )
+        warning = _cancel_approval(org_id, cmd, _slack_message(payload), actor_id) if cmd else ""
         _record_slack_decision(org_id, incident_id, "rejected", actor_id, actor_name, cmd)
         if _escalation_ready():
             background_tasks.add_task(
                 _escalate_rejection, org_id, incident_id, actor_id, actor_name, cmd
             )
             text = (
-                f"❌ Rejected by <@{actor_id}>. Escalating {incident_id} "
-                f"of {org_id} to on-call."
+                f"❌ Rejected by <@{actor_id}>. Escalating {_slack_literal(incident_id)} "
+                f"of {_slack_literal(org_id)} to on-call."
             )
         else:
             text = (
-                f"❌ Rejected by <@{actor_id}>. Recorded against {incident_id} of "
-                f"{org_id}; no escalation channel is configured, so nobody was paged."
+                f"❌ Rejected by <@{actor_id}>. Recorded against {_slack_literal(incident_id)} of "
+                f"{_slack_literal(org_id)}; no escalation channel is configured, so nobody was paged."
             )
-        return JSONResponse({"text": text})
+        return JSONResponse({"text": text + warning})
 
     return JSONResponse({"text": "Unknown action"})
+
+
+def _slack_message(payload: dict) -> Optional[Tuple[str, str]]:
+    """Channel and timestamp of the message whose button was clicked, or None."""
+    container = payload.get("container")
+    if not isinstance(container, dict):
+        return None
+    channel_id, message_ts = container.get("channel_id"), container.get("message_ts")
+    if not all(isinstance(item, str) and item for item in (channel_id, message_ts)):
+        return None
+    return channel_id, message_ts
+
+
+def _claim_approval(
+    org_id: str, command: str, message: Optional[Tuple[str, str]], actor_id: str
+) -> Optional[str]:
+    """Take an Approve click, or say why the request can no longer be approved."""
+    is_reference = reference_expiry(command) is not None
+    if not is_reference and message is None:
+        return None
+    try:
+        with org_credentials(org_id):
+            store = CommandApprovalStore()
+            earlier = (
+                store.rejection(command)
+                if is_reference
+                else store.decide_message(message, "approved", actor_id)
+            )
+    except Exception as exc:
+        log.warning("approval_rejection_check_failed", org_id=org_id, error=str(exc))
+        if is_reference:  # a rejected reference is spent, so it runs nothing anyway
+            return None
+        return "⚠️ This request could not be checked, so nothing was run by this click. Try again."
+    if not earlier or earlier["decision"] != "rejected":
+        return None
+    return (
+        f"⛔ <@{earlier['slack_user_id']}> rejected this request at {format_utc(earlier['at'])}; "
+        "nothing was run by this click. Ask the agent to request it again."
+    )
+
+
+def _cancel_approval(
+    org_id: str, command: str, message: Optional[Tuple[str, str]], actor_id: str
+) -> str:
+    """Stop later Approve clicks. Returns what the reply must add when that did not work."""
+    expires_at = reference_expiry(command)
+    cancelled = None
+    try:
+        with org_credentials(org_id):
+            store = CommandApprovalStore()
+            if expires_at is not None:
+                cancelled = store.reject(command, actor_id)
+            elif message is not None:
+                earlier = store.decide_message(message, "rejected", actor_id)
+                cancelled = not earlier or earlier["decision"] == "rejected"
+    except Exception as exc:  # the rejection is still recorded and escalated
+        log.error("approval_not_cancelled", org_id=org_id, error=str(exc))
+    if cancelled or (expires_at is not None and time.time() >= expires_at):
+        return ""
+    if cancelled is None:
+        until = "" if expires_at is None else f" until {format_utc(expires_at)}"
+        return (
+            " The approval could not be cancelled, so the request may still be open to an "
+            f"Approve click{until}; click Reject again."
+        )
+    return (
+        " The approval was already used or is no longer on record, so the change may already "
+        "have run and this rejection did not stop it."
+    )
 
 
 def late_approval_note(org_id: str, command: str) -> str:
@@ -1584,6 +1776,7 @@ def _record_slack_decision(
         )
     except Exception as exc:  # recording must never block the decision itself
         log.warning("approval_record_failed", error=str(exc))
+    record_containment_outcome(incident_store.storage, org_id, command, decision, now)
 
 
 def _classify_alert(alertname: str, labels: dict) -> str:

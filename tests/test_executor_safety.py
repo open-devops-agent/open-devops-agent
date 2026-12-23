@@ -123,12 +123,13 @@ async def test_requires_approval_even_with_auto_apply(executor, command):
 @pytest.mark.asyncio
 async def test_auto_apply_still_runs_allowed_commands(executor):
     executor.auto_apply = True
-    await executor.run_safe("kubectl rollout restart deployment/api")
-    assert executor.ran == ["kubectl rollout restart deployment/api"]
+    await executor.run_safe("kubectl rollout restart deployment/api -n default")
+    assert executor.ran == ["kubectl rollout restart deployment/api -n default"]
 
 
 @pytest.mark.asyncio
-async def test_allowed_needs_approval_without_auto_apply(executor):
+async def test_allowed_needs_approval_without_auto_apply(executor, monkeypatch):
+    monkeypatch.setenv("AUTO_APPLY", "true")  # an explicit override wins over the environment
     executor.auto_apply = False
     result = await executor.run_safe("systemctl restart nginx")
     assert executor.ran == [] and result["requires_approval"] is True

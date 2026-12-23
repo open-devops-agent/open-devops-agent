@@ -57,7 +57,7 @@ class TestEmergencyStop:
                 returncode=0,
                 communicate=AsyncMock(return_value=(b"ok", b"")),
             )
-            result = await executor.run_safe("kubectl get pods")
+            result = await executor.run_safe("kubectl get pods -n default")
             assert result.get("success") is True
 
     @pytest.mark.asyncio

@@ -1,20 +1,26 @@
 """Retain exact approved commands behind bounded, org-scoped references."""
 
+import hashlib
 import json
 import os
 import re
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Tuple
 from uuid import uuid4
+
+import structlog
 
 from services.org_context import current_org_id
 from storage import factory
 from storage.base import StorageProvider
 from storage.azure_storage import AzureBlobStorage
 from storage.gcs_storage import GCSStorage
+from storage.local_storage import LocalStorage
 from storage.memory_storage import MemoryStorage
 from storage.s3_storage import S3Storage
+
+log = structlog.get_logger()
 
 APPROVAL_REFERENCE_PREFIX = "agent-approval:"
 APPROVAL_TTL_SECONDS = 3600
@@ -26,6 +32,7 @@ LEGACY_APPROVAL_LAYOUT = "v2"
 APPROVALS_PER_WINDOW = 256
 MAX_APPROVAL_RECORD_BYTES = 256 * 1024
 APPROVAL_EXPIRY_CATEGORY = "approval_expiry"
+MESSAGE_DECISION_CATEGORY = "message_decisions"
 EXPIRY_NOTICE_SUMMARY_CHARS = 300
 EXPIRY_NOTICE_RETENTION_SECONDS = 7 * 86400
 LATE_APPROVAL_SECONDS = 900
@@ -152,6 +159,10 @@ class ApprovalExpiryNotices:
         return sent
 
 
+def _decision_record(decision: str, user_id: str) -> dict:
+    return {"decision": decision, "slack_user_id": user_id, "at": int(time.time())}
+
+
 class CommandApprovalStore:
     def __init__(self, storage: Optional[StorageProvider] = None):
         self.storage = storage or factory.get_storage()
@@ -230,6 +241,9 @@ class CommandApprovalStore:
                     return False
                 del self.storage._objects[key]
                 return True
+
+        if isinstance(self.storage, LocalStorage):
+            return self.storage.consume_json_if_equal(key, expected)
 
         terminal = {"consumed": True, "expires_at": expected["expires_at"]}
         if isinstance(self.storage, S3Storage):
@@ -430,3 +444,50 @@ class CommandApprovalStore:
             return None
         self.storage.delete(key)
         return command
+
+    def _rejection_key(self, identifier: str) -> str:
+        """Beside the payload, under the name ``cleanup`` removes when the reference expires."""
+        window = int(identifier[:8], 16) // APPROVAL_WINDOW_SECONDS
+        return f"{self._prefix()}{APPROVAL_LAYOUT}/{window:08x}/{identifier[8:12]}/{identifier}.claim"
+
+    def reject(self, reference: str, user_id: str) -> bool:
+        """Spend a reference without running it, and keep who rejected it.
+
+        Returns whether the request is rejected, now or earlier; False means that
+        the reference was already gone for another reason.
+        """
+        if self.resolve(reference) is None:
+            return self.rejection(reference) is not None
+        try:
+            key = self._rejection_key(reference_identifier(reference))
+            self.storage.put_json(key, _decision_record("rejected", user_id))
+        except Exception as exc:  # the reference is spent, which is what stops the change
+            log.warning("approval_rejection_not_saved", error=str(exc))
+        return True
+
+    def rejection(self, reference: str) -> Optional[dict]:
+        """Who rejected a reference and when; None if nobody did or it cannot be read."""
+        try:
+            return self.storage.get_json(self._rejection_key(reference_identifier(reference)))
+        except Exception as exc:  # the reference is spent, which is what stops the change
+            log.warning("approval_rejection_unreadable", error=str(exc))
+            return None
+
+    def decide_message(self, message: Tuple[str, str], decision: str, user_id: str) -> Optional[dict]:
+        """Keep the decision on the Slack message (channel, timestamp) of a raw command.
+
+        Returns the decision found there, or None for the first one. A rejection
+        replaces an approval, and nothing replaces a rejection.
+        """
+        digest = hashlib.sha256(json.dumps(message).encode()).hexdigest()
+        key = self.storage.org_prefix(current_org_id(), MESSAGE_DECISION_CATEGORY, f"{digest}.json")
+        record = _decision_record(decision, user_id)
+        # shortcut: one small record per message is kept forever, add a cleanup when raw buttons expire
+        if self._create_atomically(key, record):
+            return None
+        earlier = self.storage.get_json(key)
+        if not isinstance(earlier, dict):
+            raise RuntimeError("The decision on this message cannot be read")
+        if decision == "rejected" and earlier["decision"] != "rejected":
+            self.storage.put_json(key, record)
+        return earlier

@@ -32,6 +32,7 @@ kubectl create secret generic agent-secrets \
   --from-literal=GITHUB_TOKEN='your-github-token' \
   --from-literal=SLACK_WEBHOOK_URL='your-slack-webhook' \
   --from-literal=SLACK_APPROVAL_CHANNEL='devops-approvals' \
+  --from-literal=STORAGE_PROVIDER='local' \
   -n devops-agent
 
 # 3. Deploy all resources
@@ -124,9 +125,10 @@ curl http://localhost:8000/health
 
 ### Scaling
 
-Scale past one replica only with shared storage (`STORAGE_PROVIDER=s3|gcs|azure|minio`). With the
-default in-memory storage every pod keeps its own queue and approvals, so incidents and Slack
-approvals that land on another pod are lost. See
+Scale past one replica only with shared storage (`STORAGE_PROVIDER=s3|gcs|azure|minio`). The
+`local` volume (`STORAGE_PROVIDER=local` in the Secret) belongs to one pod, and with in-memory
+storage every pod keeps its own queue and approvals, so incidents and Slack approvals that land
+on another pod are lost. See
 [CENTRALIZED_DEPLOYMENT.md](CENTRALIZED_DEPLOYMENT.md) ("HA: multiple replicas + shared storage").
 
 ```bash

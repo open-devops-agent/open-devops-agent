@@ -53,6 +53,10 @@ curl -X PUT http://localhost:8000/orgs/globex/config \
 For MCP clients, put the same variables in the server's `env` block. Orgs without their own settings
 use the server's defaults.
 
+An org's `LLM_BASE_URL` on `localhost` or a private network (a self-hosted Ollama or gateway) is
+refused unless the operator sets `ORG_URL_ALLOW_PRIVATE=true`. The same URL in the server's own
+environment always works. See [Org credentials](CREDENTIAL_ROTATION.md#values-that-would-reach-outside-the-org).
+
 ## How it works
 
 The agent keeps its conversation in one internal format. For non-Anthropic providers,

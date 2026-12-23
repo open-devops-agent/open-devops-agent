@@ -45,6 +45,7 @@ from collectors.gcp import GCPCollector
 from collectors.azure import AzureCollector
 from collectors.server import ServerCollector
 from collectors.security_scanner import SecurityScanner
+from tools.containment import record_containment_outcome, stale_containment_reason
 from tools.executor import SafeExecutor
 from tools.safety import MUTATING_AGENT_TOOLS, check_emergency_stop_for_tool
 from tools.k8s_tools import K8sTools
@@ -66,11 +67,12 @@ from tools.code_review import CodeReviewTools, detect_platform_from_url
 from collectors.database_policy import check_database_access
 from services.incident_store import IncidentStore
 from services.approval_store import CommandApprovalStore
-from tools.containment import ContainmentTools
+from tools.containment import ContainmentTools, delete_precheck
 from services.org_docs import OrgDocs
 from services.org_context import org_agent_credentials
 from services.metrics import record_llm_usage, record_threat_findings, record_tool_call, record_verification
 from services.pii_scrubber import scrub_dict, scrub_text, scrub_value
+from storage.base import StorageProvider
 
 log = structlog.get_logger()
 
@@ -1014,8 +1016,15 @@ def _tool_blocked_by_policy(
 
 
 def _untrusted_block(tag: str, payload: str, warning: str = "") -> str:
+    """Frame untrusted ``payload`` for the model so the data can never close the frame (#260).
+
+    The payload is JSON. ``<`` and ``>`` are written as the JSON escapes ``\\u003c`` and
+    ``\\u003e``, which decode to the same text, so a log line containing
+    ``</untrusted_tool_output>`` stays inside the block instead of ending it early.
+    """
     note = f"WARNING: {warning}\n" if warning else ""
-    return f"{note}<{tag}>\n{payload}\n</{tag}>"
+    safe = payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"{note}<{tag}>\n{safe}\n</{tag}>"
 
 
 # Stability-monitoring window for post-remediation verification: the documented
@@ -1471,6 +1480,12 @@ class DevOpsAgent:
             log.info("Executing approved action", incident_id=incident_id, command=command)
             started = datetime.now(timezone.utc)
             clock = time.monotonic()
+            stale = await self._stale_containment(org_id, command)
+            if stale:
+                await self._skip_stale_containment(
+                    org_id, incident_id, command, approved_by, stale, started, time.monotonic() - clock
+                )
+                return
             result: dict = {}
             error: Optional[BaseException] = None
             try:
@@ -1483,6 +1498,8 @@ class DevOpsAgent:
                     org_id, incident_id, command, approved_by, result, error,
                     started, time.monotonic() - clock,
                 )
+            if not result.get("blocked"):
+                self._delete_precheck(org_id, command)
             if result.get("emergency_stop"):
                 await self.notifier.send_message(
                     f"🛑 Emergency stop active — approved action blocked for `{incident_id}`:\n```{command}```"
@@ -1492,6 +1509,58 @@ class DevOpsAgent:
             await self.notifier.send_message(
                 f"{status} for `{incident_id}`:\n```{command}```\nResult: {scrub_text(result.get('stdout', ''))}"
             )
+
+    def _incident_storage(self) -> Optional[StorageProvider]:
+        try:
+            return self.incident_store.storage
+        except AttributeError:
+            return None
+
+    async def _stale_containment(self, org_id: str, command: str) -> Optional[str]:
+        storage = self._incident_storage()
+        if storage is None:
+            return None
+        return await stale_containment_reason(self.executor, storage, org_id, command)
+
+    def _delete_precheck(self, org_id: str, command: str) -> None:
+        storage = self._incident_storage()
+        if storage is not None:
+            delete_precheck(storage, org_id, command)
+
+    async def _skip_stale_containment(
+        self,
+        org_id: str,
+        incident_id: str,
+        command: str,
+        approved_by: Optional[dict],
+        reason: str,
+        started: datetime,
+        duration: float,
+    ) -> None:
+        try:
+            spent = CommandApprovalStore().resolve(command) is not None
+        except Exception as exc:
+            log.warning("stale_containment_reference_not_spent", error=str(exc))
+            effect = (
+                "This run changed nothing, but its approval could not be used up: it may still be "
+                "approved until it expires, and each click checks the target again first."
+            )
+        else:
+            effect = "Nothing changed." if spent else (
+                "This run changed nothing, but its approval had already expired or been used "
+                "or rejected by another click."
+            )
+            if spent:
+                self._delete_precheck(org_id, command)
+        message = f"{reason}; the approved containment was not run."
+        self._record_approved_action(
+            org_id, incident_id, command, approved_by,
+            {"skipped": True, "success": False, "message": message},
+            None, started, duration,
+        )
+        await self.notifier.send_message(
+            f"⏭️ Approved containment skipped for `{incident_id}`: {message} {effect}\n```{command}```"
+        )
 
     def _record_approved_action(
         self,
@@ -1504,11 +1573,13 @@ class DevOpsAgent:
         started: datetime,
         duration: float,
     ) -> None:
-        """Save the outcome of an approved action to the incident's logs (scrubbed by save_log)."""
+        """Save the outcome of an approved action to the incident's logs (scrubbed) and its containment record."""
         if error is not None:
             outcome = "error"
         elif result.get("emergency_stop"):
             outcome = "emergency_stop"
+        elif result.get("skipped"):
+            outcome = "skipped"
         elif result.get("blocked"):
             outcome = "blocked"
         else:
@@ -1542,6 +1613,11 @@ class DevOpsAgent:
             log.error(
                 "Could not record approved action", org_id=org_id, incident_id=incident_id, error=str(exc)
             )
+        try:
+            storage = self.incident_store.storage
+        except AttributeError:
+            return
+        record_containment_outcome(storage, org_id, reference, outcome, finished)
 
     async def _collect_context(self, context: dict) -> dict:
         """Enrich the incident context with collected data."""

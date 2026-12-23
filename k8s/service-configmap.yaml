@@ -24,6 +24,10 @@ data:
   ALLOWED_NAMESPACES: "default,staging"
   LOG_LEVEL: "INFO"
   PORT: "8000"
+  # Where STORAGE_PROVIDER=local keeps its data: the devops-ai-agent-data volume (storage-pvc.yaml).
+  # Set STORAGE_PROVIDER in the Secret below (`local` to use that volume), not here: envFrom reads
+  # this ConfigMap after the Secret, so a STORAGE_PROVIDER here would override the Secret's.
+  STORAGE_PATH: "/app/data"
 
 ---
 # Create this secret separately with real values:
@@ -32,6 +36,7 @@ data:
 #   --from-literal=SLACK_WEBHOOK_URL=https://hooks.slack.com/... \
 #   --from-literal=GITHUB_TOKEN=ghp_... \
 #   --from-literal=WEBHOOK_SECRET=your-random-secret \
+#   --from-literal=STORAGE_PROVIDER=local \
 #   --from-literal=SLACK_SIGNING_SECRET=your-slack-signing-secret \
 #   -n devops-tools
 # WEBHOOK_SECRET is required: without it /webhook/* returns 503 (#64).

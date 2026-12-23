@@ -23,7 +23,15 @@ _PATTERNS: List[tuple] = [
         "[REDACTED_PHONE]",
     ),
     (re.compile(r"(?i)(?:authorization|x-api-key|api-key|cookie)\s*:\s*[^\s,;]+"), "[REDACTED_HEADER]"),
-    (re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC )?PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    # Any PEM private key (RSA, EC, DSA, OPENSSH, ENCRYPTED, PKCS#8). A key with no END
+    # line (cut off upstream) is redacted to the end of the text (GHSA-8vg9-fqvw-7cc9).
+    (
+        re.compile(
+            r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+            r"(?:[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|[\s\S]*\Z)"
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
 ]
 
 

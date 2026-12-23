@@ -369,7 +369,11 @@ services:
     volumes:
       - ~/.kube:/home/appuser/.kube:ro
       - ./documentation:/app/documentation
+      - agent_data:/app/data  # STORAGE_PATH, used with STORAGE_PROVIDER=local
     restart: unless-stopped
+
+volumes:
+  agent_data:
 ```
 
 ---

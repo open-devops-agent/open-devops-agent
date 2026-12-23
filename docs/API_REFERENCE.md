@@ -216,15 +216,18 @@ Liveness and readiness probe. It needs no token, so it reveals nothing about con
 
 Runtime status for operators. Needs a viewer, approver or admin token for the org (`org_id` query
 parameter, default `ORG_ID`), the same as `/audit`. `version` is the running release, the same as
-the version in the OpenAPI schema.
+the version in the OpenAPI schema. `auto_apply` is the platform's setting; `auto_apply_effective`
+is the org's: its `value`, its `source` (`platform` or `org`) and the `ceiling` that
+`MAX_ORG_AUTO_APPLY` sets (see [Credential rotation](CREDENTIAL_ROTATION.md#values-that-would-reach-outside-the-org)).
 
 **Response 200:**
 
 ```json
 {
   "status": "ok",
-  "version": "1.5.0",
+  "version": "1.6.5",
   "auto_apply": "false",
+  "auto_apply_effective": {"value": false, "source": "platform", "ceiling": false},
   "emergency_stop": false,
   "storage_provider": "memory",
   "org_id": "acme-corp",
@@ -651,17 +654,32 @@ and a warning is logged. Every approval, rejection and refusal is stored as an
 `approval-<timestamp>-<decision>.json` incident log with the Slack user ID and name and the command,
 and the confirmation message names the approver.
 
+**Commands that contain secrets:** the approval message shows the command with secrets redacted.
+If redaction changed anything (a password, token, key or other secret-looking text), the message
+has no Approve or Reject buttons and says why: an approver must be able to read everything a
+button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
+
+**Rejection:** once a rejection has cancelled the approval, a later Approve click on that message runs
+nothing, with one exception below. The approver who clicks is told who rejected the request and when
+(stored as `denied`), or gets the expiry reply once it has expired. The first rejection's confirmation
+says if an unexpired approval was already used or could not be cancelled. A new request for the same
+command is not affected. If a cancelled request's rejection details can't be saved or read, a later
+click can be answered as approved, but still runs nothing. A button that holds the command itself
+(Kubernetes rollback, Helm, ArgoCD, some `notify_slack` requests) needs working storage: in an outage,
+Approve runs nothing and answers that the request could not be checked, or returns an HTTP error. After
+a restart with in-memory storage, such a button works again even if it was rejected.
+
 **Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
 300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after
 expiry gets an ephemeral "This approval expired at HH:MM UTC" reply, nothing runs, and the click is
 stored with the decision `expired`. Changing either setting does not affect buttons already sent: each
 reference carries its own expiry.
 
-The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If nobody
-approves it in time, the containment reminder loop (`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one
-"This approval expired unanswered" message to the channel with the request's summary; a used approval
-is never reported. An approval clicked 15 minutes or more after it was requested names its age in the
-confirmation ("requested 3h 40m ago; check it is still needed").
+The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If the
+approval is neither used nor cancelled by a rejection in time, the containment reminder loop
+(`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one "This approval expired unanswered" message to the
+channel with the request's summary. An approval clicked 15 minutes or more after it was requested names
+its age in the confirmation ("requested 3h 40m ago; check it is still needed").
 
 **Content-Type:** `application/x-www-form-urlencoded`
 
@@ -671,6 +689,15 @@ confirmation ("requested 3h 40m ago; check it is still needed").
 |--------|----------|-------------|
 | `X-Slack-Signature` | If `SLACK_SIGNING_SECRET` set | Slack `v0=` request signature |
 | `X-Slack-Request-Timestamp` | If `SLACK_SIGNING_SECRET` set | Unix seconds; rejected if more than 5 minutes from the server clock |
+
+**Replies:** each click carries a `response_url`. The server posts its reply there as JSON, in the
+background, and answers the click with an empty HTTP 200. When the request is answered with an error,
+such as HTTP 400 or 401, nothing is posted. Everyone in the channel sees the confirmation of an approval
+or a rejection; only the person who clicked sees any other posted reply. The approval message stays in
+the channel. The server needs outbound HTTPS to `hooks.slack.com` (`hooks.slack-gov.com` for GovSlack).
+If the post fails, the server logs a warning and still runs the approved command or the escalation. The
+server accepts only an HTTPS `response_url` on one of these two hosts, on port 443 and without a user
+name or password. If the URL is missing or refused, the reply is returned in the HTTP response body.
 
 **Form field:** `payload` — JSON string from Slack.
 

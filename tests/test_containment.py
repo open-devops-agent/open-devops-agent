@@ -1,14 +1,13 @@
 """Approval-gated containment: evidence first, approval always, nothing deleted (#168)."""
 import base64
 import json
-from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
 
 from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
-from tools.containment import ContainmentTools, remind_expired_blocks
+from tools.containment import ContainmentTools
 from tools.executor import SafeExecutor
 from tools.safety import MUTATING_AGENT_TOOLS
 
@@ -163,9 +162,9 @@ async def test_block_ip_per_provider(tools, provider, resource, expected):
     result = await tools.block_ip("INC-3", "203.0.113.7", provider, resource, expires_hours=6)
     command = approved_command(result)
     assert command.startswith(expected) and "203.0.113.7/32" in command
-    assert result["expires_at"]
-    expiry_keys = tools.storage.list_keys(tools.storage.org_prefix("default", "containment_expiry"))
-    assert len(expiry_keys) == 1
+    assert result.get("duration_hours") == 6 and "expires_at" not in result
+    assert ("expires 6h after creation" in command) == (provider == "gcp")
+    assert tools.storage.list_keys(tools.storage.org_prefix("default", "containment_expiry")) == []
 
 
 @pytest.mark.asyncio
@@ -187,18 +186,6 @@ async def test_block_ip_refuses_protected_ranges(tools, monkeypatch):
 async def test_block_ip_rejects_bad_expiry(tools):
     assert (await tools.block_ip("INC-3", "203.0.113.7", "aws", "acl-0abc", expires_hours=0))["success"] is False
     assert (await tools.block_ip("INC-3", "203.0.113.7", "aws", "acl-0abc", expires_hours=10_000))["success"] is False
-
-
-@pytest.mark.asyncio
-async def test_expired_blocks_get_one_reminder_with_the_reverse_command(tools):
-    result = await tools.block_ip("INC-3", "203.0.113.7", "aws", "acl-0abc", expires_hours=1)
-    slack = AsyncMock()
-    assert await remind_expired_blocks(tools.storage, slack, "default") == 0  # not expired yet
-    later = datetime.now(timezone.utc) + timedelta(hours=2)
-    assert await remind_expired_blocks(tools.storage, slack, "default", now=later) == 1
-    message = slack.send_message.call_args.args[0]
-    assert result["reverse"][0] in message and "INC-3" in message
-    assert await remind_expired_blocks(tools.storage, slack, "default", now=later) == 0  # only once
 
 
 @pytest.mark.asyncio

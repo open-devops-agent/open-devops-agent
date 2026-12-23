@@ -40,13 +40,14 @@ def rejection_value(org_id="org-a", incident_id="INC-1", command=COMMAND):
     )
 
 
-def post_action(client, action_id, value, user_id="U_ALICE", user_name="alice"):
+def post_action(client, action_id, value, user_id="U_ALICE", user_name="alice", **fields):
     body = urlencode(
         {
             "payload": json.dumps(
                 {
                     "user": {"id": user_id, "username": user_name},
                     "actions": [{"action_id": action_id, "value": value}],
+                    **fields,
                 }
             )
         }
@@ -448,8 +449,12 @@ async def test_the_agent_hands_the_incident_to_the_notifier():
     assert stub.notifier.send_message.await_args.kwargs["incident_id"] == "INC-7"
 
 @pytest.mark.asyncio
-async def test_the_pending_command_is_scrubbed_but_the_button_still_runs_it(monkeypatch):
-    """#250 - a secret in the approved command must not be echoed to the channel."""
+async def test_a_command_with_a_secret_is_scrubbed_and_gets_no_buttons(monkeypatch):
+    """#250 - a secret in the approved command must not be echoed to the channel.
+
+    GHSA-6ghq-cqfg-6mf3 - nor can it be approved there: the approver would be
+    approving text they cannot read, and the button value would carry the secret.
+    """
     requests = []
 
     def receive(request):
@@ -470,12 +475,6 @@ async def test_the_pending_command_is_scrubbed_but_the_button_still_runs_it(monk
 
     assert "hunter2" not in requests[0]
     assert "[REDACTED_CREDENTIAL]" in requests[0]
+    assert base64.b64encode(secret.encode()).decode() not in requests[0]
     payload = json.loads(requests[0])
-    button = next(
-        element
-        for block in payload["blocks"]
-        if block["type"] == "actions"
-        for element in block["elements"]
-        if element["action_id"] == "approve_action"
-    )
-    assert base64.b64decode(json.loads(button["value"])["command"]).decode() == secret
+    assert [block for block in payload["blocks"] if block["type"] == "actions"] == []

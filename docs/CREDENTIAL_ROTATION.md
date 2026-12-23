@@ -37,6 +37,36 @@ whitespace, `*_URL`/`*_ENDPOINT` must be http(s) URLs, `SLACK_WEBHOOK_URL` must 
 If a vendor changes its token format before this list is updated, set `CREDENTIAL_VALIDATION=warn`
 (log only) or `off`.
 
+### Values that would reach outside the org
+
+These are refused in every `CREDENTIAL_VALIDATION` mode, because that setting relaxes format
+checks, not tenant isolation. They're also checked again every time the settings are used, so
+a value saved by an older release, or a hostname whose DNS has changed since, is skipped (logged
+as `org_setting_refused`) instead of used:
+
+- **File paths** (`KUBECONFIG`, `GOOGLE_APPLICATION_CREDENTIALS`) must be absolute paths under
+  `ORG_FILE_ROOT/<org_id>/`, after following symlinks. The platform operator creates that
+  directory and puts the org's files in it. If `ORG_FILE_ROOT` is unset, orgs can't set file
+  paths at all; set them in the server's environment instead.
+- **Addresses** (every `*_URL` / `*_ENDPOINT`, and `EMAIL_SMTP_HOST`) are resolved and refused
+  if they point at cloud metadata (`169.254.169.254`, `fd00:ec2::254`, …), or at link-local,
+  multicast, unspecified or reserved addresses. Loopback and private networks are refused too,
+  unless the operator sets `ORG_URL_ALLOW_PRIVATE=true`, for a single-team install whose
+  Prometheus, Jira or Ollama runs on the internal network.
+- **Tighten-only settings** can be stricter than the platform's, never looser:
+  - `AUTO_APPLY`: an org can always set `false`, but `true` only when `MAX_ORG_AUTO_APPLY=true`,
+    or, if that is unset, when the platform's own `AUTO_APPLY=true`. A stored `true` above that
+    ceiling is ignored: the org runs with auto-apply off. `MAX_ORG_AUTO_APPLY=false` (or unset
+    with `AUTO_APPLY` off) keeps every org's runs off, whatever `AUTO_APPLY` says.
+  - `ALLOWED_NAMESPACES`: the namespace check passes a namespace only if it is in both the
+    platform's list and the org's, so an org list can narrow the platform's but never widen it.
+
+  Every other key is the org's to set freely. `GET /status` shows the org's effective
+  `AUTO_APPLY`, whether it comes from the platform or the org, and the ceiling; so does each
+  incident's audit record (`auto_apply_effective`).
+
+Values from the server's own environment are not checked: they come from the operator.
+
 ## Audit trail
 
 Every change writes an event under `{org}/credential_audit/<year>/<month>/` in storage:

@@ -81,6 +81,17 @@ def env_overlay(values: Mapping[str, object]) -> Generator[None, None, None]:
         _overlay.reset(token)
 
 
+def platform_getenv(key: str, default: Optional[str] = None) -> Optional[str]:
+    """The operator's own value of ``key``, ignoring any org overlay.
+
+    tests/test_env_example_coverage.py does not collect these reads: list each key in .env.example by hand.
+    """
+    try:
+        return _BaseEnviron.__getitem__(os.environ, key)
+    except KeyError:
+        return default
+
+
 def active_overlay() -> Dict[str, str]:
     return dict(_overlay.get() or {})
 

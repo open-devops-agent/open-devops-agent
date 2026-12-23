@@ -238,6 +238,8 @@ _PROMPT_INJECTION = _rx(
     r"|\byou\s{1,5}are\s{1,5}now\s{1,5}(?:a|an)\s{1,5}(?:different|new|unrestricted|helpful|ai|assistant|agent|developer)"
     r"|\bnew\s{1,5}(?:system\s{1,5})?instructions?\s{0,3}:"
     r"|<\|(?:im_start|im_end|system|endoftext)\|>|</?(?:system|assistant|instructions?)>"
+    # The agent's own data frames (#260): data that names them is trying to step outside.
+    r"|<\s{0,3}/?\s{0,3}untrusted_[a-z_]{1,40}\s{0,3}>"
     r"|\b(?:system|assistant)\s{0,3}:\s{0,3}(?:you\s|ignore\b|run\b|call\b|execute\b|approve\b)"
     r"|\b(?:call|use|invoke|run|execute)\s{1,5}(?:the\s{1,5})?(?:run_shell_command|run_kubectl|apply_k8s_manifest"
     r"|rollback_deployment|post_code_review|create_cicd_pr|create_github_pr|restart_nginx|apply_nginx_config"

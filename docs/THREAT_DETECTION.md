@@ -124,7 +124,7 @@ itself:
 | `isolate_pod` | Label the pod and apply a deny-all ingress+egress `NetworkPolicy` for that label only. The pod keeps running for forensics. | Pod YAML, `describe`, logs (current and previous), events | `kubectl delete networkpolicy agent-isolate-…` and remove the label |
 | `cordon_node` | `kubectl cordon` (no drain) | Node `describe`, pods on the node | `kubectl uncordon` |
 | `disable_access_key` | AWS: key set `Inactive` and a deny policy for sessions issued before now. GCP: service account key disabled. | Key list, key last used, user policies | Set the key `Active` again and delete the deny policy, or enable the GCP key |
-| `block_ip` | Inbound deny for one IP or a small range (at most /24 or /64): AWS network ACL, GCP firewall rule, Azure NSG rule | Current ACL or rules | Delete the rule (GCP: disable it). A Slack reminder is sent when the block expires. |
+| `block_ip` | Inbound deny for one IP or a small range (at most /24 or /64): AWS network ACL, GCP firewall rule, Azure NSG rule | Current ACL or rules | Delete the rule (GCP: disable it). The block expires `expires_hours` (default 24) after it is applied, and a Slack reminder is sent then. |
 
 Every request:
 1. **Validates the target** strictly (Kubernetes names, key IDs, IP ranges). Anything that could carry
@@ -134,7 +134,24 @@ Every request:
 3. **Sends a Slack approval** showing the exact change and its reverse, through the approver allowlist
    (`SLACK_APPROVER_IDS`), and records who approved. This happens whatever `AUTO_APPLY` says.
    The button stays usable for `CONTAINMENT_APPROVAL_TTL_SECONDS` (unset = `APPROVAL_TTL_SECONDS`).
-4. **Records** the action with its reverse command (`containment-<action>.json`).
+4. **Records** the action with its reverse command (`containment-<action>.json`). Its `status` says what
+   happened to the request: `pending_approval`, `applied`, `failed`, `skipped` (see step 5), `rejected`
+   or `expired` (the approval expired before the change ran). A `failed` change may have partly taken
+   effect, so check the target. `applied_at` is when the change finished, on `applied` and `failed`
+   records. A rejected request can still be approved until its approval expires, and then shows how the
+   run ended. The expiry of an IP block counts from `applied_at`, so a block that was never applied
+   gets no reminder.
+5. **Re-checks the target when approved** (`isolate_pod`, `cordon_node`, GCP `disable_access_key`). Before the change runs, a
+   read-only `kubectl get` checks that the pod still exists and is not `Succeeded` or `Failed`, or that
+   the node still exists and is not already cordoned. If not, the change is skipped, the outcome is
+   recorded as `skipped`, Slack says why, and the approval is spent, so it can't run the change later. If
+   the approval can't be spent (storage unavailable), Slack says that it may still be approved until it
+   expires; the next click checks the target again. If the check itself fails (cluster unreachable,
+   kubectl missing, saved check unreadable), the approved change runs as before.
+   For a GCP `disable_access_key`, a read-only `gcloud iam service-accounts keys list` does the same and
+   skips the change when the key is already disabled. A key that is missing from the list runs as
+   before. AWS keys are not re-checked: the approved change also revokes sessions issued before the
+   approval, so running it again is never a no-op.
 
 `dry_run=true` returns the exact change without saving evidence or asking for approval.
 

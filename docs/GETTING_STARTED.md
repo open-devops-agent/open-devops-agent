@@ -400,7 +400,7 @@ AUTO_APPLY=false           # Require approval for destructive actions
 MAX_AGENT_STEPS=10         # Limit AI iterations to prevent loops
 
 # Kubernetes
-ALLOWED_NAMESPACES=default,staging  # Restrict which namespaces agent can modify
+ALLOWED_NAMESPACES=default,staging  # Namespaces kubectl may act on; other namespaces are refused, and commands without -n need approval
 KUBECONFIG=/path/to/config          # Custom kubeconfig path
 
 # CI/CD Platforms

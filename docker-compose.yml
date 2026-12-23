@@ -9,6 +9,8 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    # The agent_data volume is mounted at STORAGE_PATH, so changing STORAGE_PROVIDER to
+    # local keeps the queue, audit logs, approvals and org credentials on disk across restarts.
     environment:
       # Webhooks fail closed without a secret (#64); refuse to start the stack without one.
       - WEBHOOK_SECRET=${WEBHOOK_SECRET:?set WEBHOOK_SECRET in .env}
@@ -17,8 +19,10 @@ services:
       - STORAGE_ACCESS_KEY=minioadmin
       - STORAGE_SECRET_KEY=minioadmin
       - STORAGE_BUCKET=devops-agent
+      - STORAGE_PATH=/app/data
     volumes:
       - ~/.kube:/home/appuser/.kube:ro
+      - agent_data:/app/data
     depends_on:
       - minio
     restart: unless-stopped
@@ -42,6 +46,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  agent_data:
   minio_data:
 
   # Optional: local webhook proxy for testing with ngrok

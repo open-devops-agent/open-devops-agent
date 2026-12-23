@@ -555,8 +555,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Docker Hub rate-limits the shared GitHub runners (429 Too Many Requests), which
+      # failed this job before anything was built. Base images come through Google's
+      # Docker Hub mirror instead; the daemon falls back to Docker Hub on a miss, and the
+      # digest pins in the Dockerfiles are still verified. "docker build" uses the
+      # daemon's own BuildKit, so no separate buildx builder image is pulled.
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: |
+          config=/etc/docker/daemon.json
+          current=$( [ -s "$config" ] && sudo cat "$config" || echo '{}' )
+          echo "$current" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee "$config" >/dev/null
+          sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
 
       - name: Build Docker Images
         run: |
@@ -576,12 +586,12 @@ jobs:
           docker run --rm devops-ai-agent:test kubectl version --client
           docker run --rm devops-agent-middleware:test python -c "import app"
 
-      # Trivy from its official image (pinned). Fails on HIGH/CRITICAL
+      # Trivy from its official image on ghcr.io (pinned), not Docker Hub. Fails on HIGH/CRITICAL
       # vulnerabilities that have a fix available; accepted risks go in
       # .trivyignore.yaml, scoped to a path, with a reason and an expiry.
       - name: Scan images for vulnerabilities
         env:
-          TRIVY_IMAGE: aquasec/trivy:0.76.1
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.1
         run: |
           mkdir -p sbom "$HOME/.cache/trivy"
           status=0
@@ -602,7 +612,7 @@ jobs:
       - name: Generate SBOMs (CycloneDX)
         if: always()
         env:
-          TRIVY_IMAGE: aquasec/trivy:0.76.1
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.1
         run: |
           mkdir -p sbom
           for pair in devops-ai-agent:test=agent devops-agent-middleware:test=middleware; do
