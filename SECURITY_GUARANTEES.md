@@ -31,6 +31,7 @@
 - Webhook authentication is required: without `WEBHOOK_SECRET`, webhooks are rejected with 503 unless `WEBHOOK_AUTH_DISABLED=true` ([webhook gate](api/server.py#L474)).
 - Optional IP allowlist via `ALLOWED_IPS` ([api/ip_allowlist.py](api/ip_allowlist.py)); also filter at the load balancer when possible
 - Alertmanager and Grafana accept `WEBHOOK_SECRET` as a bearer token or an HMAC signature ([webhook handlers](api/server.py#L971)).
+- Datadog does too; CloudWatch and Azure Monitor, which cannot send headers, may pass it as a `token` query parameter, hidden in the agent's access log, and CloudWatch messages must also carry a valid SNS signature ([services/sns.py](services/sns.py)).
 - Optional VPN/bastion integration
 
 ---
