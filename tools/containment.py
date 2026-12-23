@@ -64,7 +64,7 @@ OUTCOME_STATUS = {
     "rejected": "rejected",
     "expired": "expired",
 }
-FINAL_STATUSES = ("applied", "failed", "skipped")
+FINAL_STATUSES = ("applied", "failed")
 POD_PHASES_GONE = ("Succeeded", "Failed")
 # Evidence is stored, not sent to the model, so keep it whole (#206).
 EVIDENCE_TIMEOUT_SEC = int(os.getenv("EVIDENCE_TIMEOUT_SEC", "180"))
@@ -504,7 +504,7 @@ def record_containment_outcome(
         if status not in FINAL_STATUSES and record["status"] != "pending_approval":
             return
         record["status"] = status
-        if status in ("applied", "failed"):
+        if status in FINAL_STATUSES:
             record["applied_at"] = at.isoformat()
         if status == "applied" and record.get("duration_hours"):
             record["expires_at"] = (at + timedelta(hours=record["duration_hours"])).isoformat()

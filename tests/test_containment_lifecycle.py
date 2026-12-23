@@ -15,7 +15,7 @@ from services.org_config import OrgConfig
 from storage.memory_storage import MemoryStorage
 from tests.test_containment import READ_ONLY_PREFIXES
 from tests.test_slack_approvers import SIGNING_SECRET, approval_value, post_action, rejection_value
-from tools.containment import expire_open_records
+from tools.containment import expire_open_records, record_containment_outcome
 
 START = datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc)
 TTL = timedelta(hours=1)
@@ -207,6 +207,54 @@ def test_rejected_request_cannot_be_approved_later(desk):
     assert record["status"] == "rejected" and "applied_at" not in record
 
 
+def test_run_after_a_skip_that_could_not_use_up_the_approval_is_applied(desk, monkeypatch):
+    request = desk.request("cordon_node", node="node-7")
+    desk.node_unschedulable = "true"
+    with monkeypatch.context() as patch:
+        patch.setattr("agent.core.CommandApprovalStore", MagicMock(side_effect=RuntimeError("storage unavailable")))
+        desk.approve(request)
+    assert desk.record()["status"] == "skipped"
+    desk.node_unschedulable = ""
+    desk.approve(request)
+    assert desk.changes == ["kubectl cordon node-7"]
+    assert desk.record()["status"] == "applied"
+
+
+def test_run_that_another_click_skipped_meanwhile_is_applied(desk):
+    request = desk.request("cordon_node", node="node-7")
+
+    async def second_click():
+        desk.node_unschedulable = "true"
+        await desk.agent.execute_approved_action("INC-1", request["command"], org_id="default")
+        return SUCCEEDED
+
+    desk.result = second_click
+    desk.approve(request)
+    assert desk.changes == ["kubectl cordon node-7"]
+    assert desk.record()["status"] == "applied"
+
+
+@pytest.mark.parametrize("delete_fails", [False, True])
+@pytest.mark.parametrize("result, status", [(SUCCEEDED, "applied"), (FAILED, "failed")])
+def test_late_skip_leaves_the_result_of_the_run_alone(desk, clock, monkeypatch, result, status, delete_fails):
+    request = desk.request("cordon_node", node="node-7")
+    desk.result = result
+    delete = desk.storage.delete
+
+    def failing_delete(key):
+        if delete_fails and "/containment_open/" in key:
+            raise OSError("disk full")
+        return delete(key)
+
+    monkeypatch.setattr(desk.storage, "delete", failing_delete)
+    desk.approve(request)
+    assert len(desk.open_records()) == delete_fails
+    finished = desk.record()
+    assert finished["status"] == status
+    record_containment_outcome(desk.storage, "default", request["command"], "skipped", clock.now)
+    assert desk.record() == finished
+
+
 def test_click_after_expiry_marks_it_expired(desk, clock):
     request = desk.request("block_ip", **BLOCK)
     clock.now += TTL
@@ -394,18 +442,19 @@ def test_open_record_is_removed_after_the_run(desk):
     assert desk.open_records() == []
 
 
-@pytest.mark.parametrize("click", [None, "reject"])
-def test_open_record_is_removed_a_day_after_the_approval_expired(desk, clock, click):
-    request = desk.request("block_ip", **BLOCK)
+@pytest.mark.parametrize("click, status", [(None, "expired"), ("reject", "rejected"), ("approve", "skipped")])
+def test_open_record_is_removed_a_day_after_the_approval_expired(desk, clock, click, status):
+    request = desk.request("cordon_node", node="node-7")
+    desk.node_unschedulable = "true"
     if click:
-        desk.reject(request)
+        getattr(desk, click)(request)
     clock.now += TTL
     desk.sweep()
     assert len(desk.open_records()) == 1
     clock.now += timedelta(days=1)
     desk.sweep()
     assert desk.open_records() == []
-    assert desk.record()["status"] == ("rejected" if click else "expired")
+    assert desk.record()["status"] == status
 
 
 @pytest.mark.parametrize("malformed", [
