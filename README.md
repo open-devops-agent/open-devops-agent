@@ -589,6 +589,18 @@ See [.env.example](https://github.com/open-devops-agent/open-devops-agent/blob/m
 
 ### 3. Run Locally
 
+Webhooks must be signed by default. To run the unsigned `curl` example below, edit these two
+existing lines in `.env` before starting:
+
+```bash
+# Local development only: accept unsigned webhooks.
+# WEBHOOK_SECRET must be empty, because the opt-out is ignored while a secret is set.
+WEBHOOK_SECRET=
+WEBHOOK_AUTH_DISABLED=true
+```
+
+To keep a secret and sign requests instead, see [Webhook signatures](https://github.com/open-devops-agent/open-devops-agent/blob/main/docs/API_REFERENCE.md#webhook-signatures).
+
 ```bash
 # Webhook API + background queue worker
 devops-agent serve

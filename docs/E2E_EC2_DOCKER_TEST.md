@@ -132,6 +132,8 @@ nano .env   # set at minimum:
 ANTHROPIC_API_KEY=sk-ant-...
 ORG_ID=acme-corp
 STORAGE_PROVIDER=memory
+# Signs webhook requests. Use a random value: openssl rand -hex 32
+WEBHOOK_SECRET=your-webhook-secret
 AUTO_APPLY=true          # allows docker restart / compose fixes
 SLACK_WEBHOOK_URL=...    # optional
 
@@ -169,19 +171,35 @@ curl -H "Authorization: Bearer $API_TOKEN" -X POST http://$PUBLIC_IP:8000/orgs/a
 
 ## Part 5: Trigger the agent
 
+The agent accepts only signed webhooks. In the shell you send requests from, set the same secret as in
+the agent's `.env` and define a helper that signs a request body:
+
+```bash
+export WEBHOOK_SECRET="your-webhook-secret"
+
+sign() {
+  printf 'sha256=%s' "$(printf '%s' "$1" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
+}
+```
+
+A missing or wrong signature returns `401`. An agent with no `WEBHOOK_SECRET` returns `503`.
+
 ### Option A — Agent on same EC2 (local diagnosis)
 
 ```bash
+BODY='{
+  "type": "server",
+  "description": "Docker container broken-app keeps restarting on EC2",
+  "service": "broken-app",
+  "node": "'"$PUBLIC_IP"'",
+  "alertname": "DockerContainerRestarting"
+}'
+
 curl -X POST http://$PUBLIC_IP:8000/webhook/manual \
   -H "Content-Type: application/json" \
   -H "X-Org-ID: acme-corp" \
-  -d '{
-    "type": "server",
-    "description": "Docker container broken-app keeps restarting on EC2",
-    "service": "broken-app",
-    "node": "'"$PUBLIC_IP"'",
-    "alertname": "DockerContainerRestarting"
-  }'
+  -H "X-Webhook-Signature: $(sign "$BODY")" \
+  --data-binary "$BODY"
 ```
 
 Response:
@@ -201,15 +219,18 @@ Add to agent `.env` on laptop:
 Trigger with `host`:
 
 ```bash
+BODY='{
+  "type": "server",
+  "host": "'"$PUBLIC_IP"'",
+  "description": "Docker container broken-app keeps restarting",
+  "service": "broken-app"
+}'
+
 curl -X POST http://localhost:8000/webhook/manual \
   -H "Content-Type: application/json" \
   -H "X-Org-ID: acme-corp" \
-  -d '{
-    "type": "server",
-    "host": "'"$PUBLIC_IP"'",
-    "description": "Docker container broken-app keeps restarting",
-    "service": "broken-app"
-  }'
+  -H "X-Webhook-Signature: $(sign "$BODY")" \
+  --data-binary "$BODY"
 ```
 
 The agent will run `ssh ubuntu@$PUBLIC_IP 'docker logs ...'` via `run_shell_command`.
@@ -220,17 +241,20 @@ The agent will run `ssh ubuntu@$PUBLIC_IP 'docker logs ...'` via `run_shell_comm
 # On EC2, capture logs:
 LOGS=$(ssh ubuntu@$PUBLIC_IP 'sudo docker logs broken-app --tail 30 2>&1')
 
+BODY=$(jq -n \
+  --arg logs "$LOGS" \
+  '{
+    type: "server",
+    org_id: "acme-corp",
+    description: "broken-app Docker container crash loop",
+    service: "broken-app",
+    raw_logs: $logs
+  }')
+
 curl -X POST http://localhost:8000/webhook/manual \
   -H "Content-Type: application/json" \
-  -d "$(jq -n \
-    --arg logs "$LOGS" \
-    '{
-      type: "server",
-      org_id: "acme-corp",
-      description: "broken-app Docker container crash loop",
-      service: "broken-app",
-      raw_logs: $logs
-    }')"
+  -H "X-Webhook-Signature: $(sign "$BODY")" \
+  --data-binary "$BODY"
 ```
 
 ---

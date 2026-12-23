@@ -11,6 +11,9 @@ How to test all DevOps AI Agent APIs using **Postman** or **curl**.
 ```bash
 cp .env.example .env
 # Set ANTHROPIC_API_KEY, SLACK_WEBHOOK_URL (optional for testing), ORG_ID
+# The unsigned curl examples below need webhook auth turned off for local testing:
+# remove WEBHOOK_SECRET and set WEBHOOK_AUTH_DISABLED=true (never in production).
+# Otherwise sign each request as shown in docs/API_REFERENCE.md.
 
 uvicorn api.server:app --reload --port 8000
 ```
@@ -43,6 +46,7 @@ STORAGE_PROVIDER=memory
 |----------|---------|-------------|
 | `baseUrl` | `http://localhost:8000` | Agent URL |
 | `orgId` | `acme-corp` | Your organization ID |
+| `webhookSecret` | `change-me-to-random-string` | Signs `/webhook/*` requests; must match the agent's `WEBHOOK_SECRET` |
 | `docPath` | `runbooks/k8s-oom.md` | Doc path for file upload tests |
 | `incidentId` | *(auto-set)* | Set by webhook test scripts |
 
@@ -219,8 +223,9 @@ curl -H "Authorization: Bearer $API_TOKEN" -s -X DELETE http://localhost:8000/or
 Run the included simulation script:
 
 ```bash
-# Start agent first, then:
-python3 scripts/test_api_flow.sh
+# Start agent first. Set WEBHOOK_SECRET to the agent's value to sign the webhook request
+# (omit it if the agent runs with WEBHOOK_AUTH_DISABLED=true), then:
+WEBHOOK_SECRET=your-webhook-secret ./scripts/test_api_flow.sh
 ```
 
 Or use pytest for service-layer tests:
@@ -265,7 +270,8 @@ acme-corp/docs/runbooks/
 | `status: queued` but no audit entry | Wait longer; check agent logs for queue worker errors |
 | `queue_worker: false` in /status | Server still starting — wait a few seconds |
 | `resolved: false`, `grounded: false` | Expected without real infra — agent requires tool evidence |
-| `401` on GitHub webhook | Set `WEBHOOK_SECRET` and sign payload, or unset secret for local testing |
+| `401` on a webhook | `WEBHOOK_SECRET` is set: sign the payload (or send the bearer token for Alertmanager/Grafana) |
+| `503` on a webhook | `WEBHOOK_SECRET` is not set: set it, or for local testing only set `WEBHOOK_AUTH_DISABLED=true` |
 | Empty audit for wrong org | Pass matching `org_id` query param or `X-Org-ID` header |
 | Anthropic API errors | Verify `ANTHROPIC_API_KEY` in `.env` |
 
