@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from structlog.testing import capture_logs
 
 from agent.core import DevOpsAgent
 from api import server
@@ -28,9 +29,12 @@ NOT_CANCELLED = "could not be cancelled"
 ALREADY_USED = "may already have run"
 STORAGE_ERRORS = [OSError("connection reset"), RuntimeError("storage unavailable")]
 ORGS = ["default", "acme"]
+WEEK = 7 * 86400
+MARGIN = 3600
+SENT_AT = int(time.time()) + 0.0001
 
 
-def message(ts="1765100000.000100", channel="C0OPS"):
+def message(ts=f"{SENT_AT:.6f}", channel="C0OPS"):
     return {"type": "message", "message_ts": ts, "channel_id": channel, "is_ephemeral": False}
 
 
@@ -90,6 +94,9 @@ class Desk:
     def outcomes(self, org_id="default"):
         return [record["outcome"] for record in self.logs("approved-action", org_id)]
 
+    def message_decisions(self, org_id="default"):
+        return {key: self.storage.get_bytes(key) for key in self.storage.list_keys(f"{org_id}/message_decisions/")}
+
     def posted(self):
         return [call.args[0] for call in self.channel.send_message.await_args_list]
 
@@ -147,6 +154,13 @@ def assert_refused_as_rejected(reply, rejected_by, rejected_at):
     assert f"<@{rejected_by}> rejected" in reply["text"]
     assert format_utc(rejected_at) in reply["text"]
     assert "nothing was run" in reply["text"]
+    assert "Ask the agent to request it again" in reply["text"]
+
+
+def assert_too_old(reply):
+    assert reply.get("response_type") == "ephemeral" and reply.get("replace_original") is False
+    assert "too old to approve" in reply["text"]
+    assert "nothing was run by this click" in reply["text"]
     assert "Ask the agent to request it again" in reply["text"]
 
 
@@ -296,7 +310,7 @@ def test_rejected_raw_command_never_runs_from_that_message(desk, org_id):
     rejected_at = desk.clock.now
     text = desk.reject(COMMAND, org_id, user_id="U_CAROL", container=message())
     assert_plain_rejection(text, "U_CAROL")
-    desk.clock.now += 30 * 86400
+    desk.clock.now += 6 * 86400
     reply = desk.approve(COMMAND, org_id, container=message())
 
     assert desk.changes == []
@@ -305,7 +319,7 @@ def test_rejected_raw_command_never_runs_from_that_message(desk, org_id):
     assert desk.outcomes(org_id) == [] and desk.posted() == []
 
 
-@pytest.mark.parametrize("other", [message(ts="1765100000.000200"), message(channel="C0DEV")])
+@pytest.mark.parametrize("other", [message(ts=f"{SENT_AT + 0.0001:.6f}"), message(channel="C0DEV")])
 def test_rejection_does_not_reach_another_message_with_the_same_command(desk, other):
     desk.reject(COMMAND, container=message())
     assert desk.approve(COMMAND, container=other)["text"].startswith("✅ Approved")
@@ -408,6 +422,151 @@ def test_rejections_hold_on_every_storage_backend(desk, backend, monkeypatch):
     assert ALREADY_USED in desk.reject(COMMAND, container=message())
     assert_refused_as_rejected(desk.approve(COMMAND, container=message()), "U_ALICE", desk.clock.now)
     assert desk.changes == [COMMAND]
+
+
+# ─── Raw commands: seven days to approve, then the record is deleted ─────────
+
+
+@pytest.mark.parametrize("pruned", [True, False])
+@pytest.mark.parametrize("org_id", ORGS)
+def test_rejected_raw_command_stays_refused_after_its_record_is_deleted(desk, monkeypatch, org_id, pruned):
+    monkeypatch.setenv("ORG_IDS", "acme")
+    desk.reject(COMMAND, org_id, container=message())
+    desk.clock.now += WEEK + MARGIN + 1
+    if pruned:
+        asyncio.run(server.run_retention_pass())
+    records = desk.message_decisions(org_id)
+    assert len(records) == (0 if pruned else 1)
+
+    assert_too_old(desk.approve(COMMAND, org_id, container=message()))
+    assert desk.changes == [] and desk.posted() == [] and desk.outcomes(org_id) == []
+    assert desk.message_decisions(org_id) == records
+    assert desk.decisions(org_id) == ["rejected", "expired"]
+
+
+def test_raw_command_can_be_approved_for_seven_days(desk):
+    desk.clock.now = SENT_AT + WEEK - 0.001
+    assert desk.approve(COMMAND, container=message())["text"].startswith("✅ Approved")
+    desk.clock.now = SENT_AT + WEEK
+    assert_too_old(desk.approve(COMMAND, container=message()))
+    assert desk.changes == [COMMAND]
+
+
+@pytest.mark.parametrize("ts", ["soon", "nan", "inf", "-inf"])
+def test_raw_command_from_a_message_of_unknown_age_never_runs(desk, ts):
+    assert_too_old(desk.approve(COMMAND, container=message(ts=ts)))
+    assert desk.changes == [] and desk.message_decisions() == {}
+
+
+@pytest.mark.parametrize("error", STORAGE_ERRORS)
+def test_old_raw_command_is_refused_during_an_outage_but_only_to_an_approver(desk, monkeypatch, error):
+    monkeypatch.setenv("SLACK_APPROVER_IDS", "U_ALICE")
+    desk.clock.now += WEEK
+    with desk.failing("put_json_if_absent", "", error):
+        assert "not an approver" in desk.approve(COMMAND, user_id="U_MALLORY", container=message())["text"]
+        assert_too_old(desk.approve(COMMAND, container=message()))
+    assert desk.changes == []
+
+
+def test_age_limit_covers_only_raw_commands_with_a_message(desk):
+    reference = desk.request()
+    old = message(ts=f"{SENT_AT - 2 * WEEK:.6f}")
+    assert desk.approve(reference, container=old)["text"].startswith("✅ Approved")
+    assert len(desk.changes) == 1
+    assert_plain_rejection(desk.reject(COMMAND, container=old))
+    assert_too_old(desk.approve(COMMAND, container=old))
+    desk.clock.now += 2 * WEEK
+    assert desk.approve(COMMAND)["text"].startswith("✅ Approved")
+    assert desk.changes[1:] == [COMMAND]
+
+
+@pytest.mark.parametrize("server_behind", [0, 1, 300])
+def test_rejection_outlives_the_approval_of_its_message(desk, server_behind):
+    desk.clock.now = rejected_at = SENT_AT - server_behind
+    desk.reject(COMMAND, user_id="U_CAROL", container=message())
+    desk.clock.now = SENT_AT + WEEK - 0.001
+    asyncio.run(server.run_retention_pass())
+    assert_refused_as_rejected(desk.approve(COMMAND, container=message()), "U_CAROL", rejected_at)
+    assert desk.changes == []
+
+    desk.clock.now = int(rejected_at) + WEEK + MARGIN
+    asyncio.run(server.run_retention_pass())
+    assert len(desk.message_decisions()) == 1
+    desk.clock.now += 1
+    asyncio.run(server.run_retention_pass())
+    assert desk.message_decisions() == {}
+
+
+@pytest.mark.parametrize("error", STORAGE_ERRORS)
+def test_record_that_cannot_be_judged_or_deleted_is_kept_and_does_not_stop_the_others(desk, error):
+    desk.reject(COMMAND, container=message())
+    [(old_key, raw)] = desk.message_decisions().items()
+    kept = {
+        "-0.json": raw,  # its read raises
+        "-1.json": raw,  # its delete raises
+        "-2.json": b"not json",
+        "-3.json": b"null",
+        "-4.json": b"[1]",
+        "-5.json": b'{"decision": "rejected"}',
+        "-6.json": b'{"decision": "rejected", "at": "1"}',
+        "-7.json": b'{"decision": "rejected", "at": true}',
+    }
+    kept = {f"default/message_decisions/{name}": body for name, body in kept.items()}
+    for key, body in kept.items():
+        desk.storage.put_bytes(key, body)
+    assert list(desk.message_decisions())[-1] == old_key
+
+    desk.clock.now += WEEK + MARGIN + 1
+    with desk.failing("get_json", "/-0.json", error), desk.failing("delete", "/-1.json", error):
+        with capture_logs() as logs:
+            asyncio.run(server.run_retention_pass())
+    assert desk.message_decisions() == kept
+    assert [entry["key"] for entry in logs if entry["event"] == "message_decision_kept"] == list(kept)
+
+
+@pytest.mark.parametrize("error", STORAGE_ERRORS)
+@pytest.mark.parametrize(
+    "failing_prefix, cleanup, orgs_left",
+    [
+        ("default/message_decisions", "prune_message_decisions", ["default"]),
+        ("default/audit", "apply_retention", []),
+        ("acme/audit", "apply_retention", []),
+    ],
+)
+def test_failure_in_one_cleanup_does_not_stop_the_others(
+    desk, monkeypatch, failing_prefix, cleanup, orgs_left, error
+):
+    monkeypatch.setenv("ORG_IDS", "acme")
+    for org_id in ORGS:
+        desk.reject(COMMAND, org_id, container=message())
+    desk.clock.now += WEEK + MARGIN + 1
+    with desk.failing("list_keys", failing_prefix, error), capture_logs() as logs:
+        asyncio.run(server.run_retention_pass())
+    assert [org_id for org_id in ORGS if desk.message_decisions(org_id)] == orgs_left
+    failures = [
+        (entry["org_id"], entry.get("cleanup")) for entry in logs if entry["event"] == "Retention cleanup failed"
+    ]
+    assert failures == [(failing_prefix.split("/")[0], cleanup)]
+
+
+def test_cancelled_pruning_is_not_swallowed(desk):
+    desk.reject(COMMAND, container=message())
+    with desk.failing("get_json", "/message_decisions/", asyncio.CancelledError()):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(server.run_retention_pass())
+
+
+def test_old_records_are_deleted_on_every_storage_backend_without_audit_retention(desk, backend, monkeypatch):
+    storage = backend[0]
+    monkeypatch.setenv("AUDIT_RETENTION_DAYS", "0")
+    monkeypatch.setattr("storage.factory.get_storage", lambda: storage)
+    monkeypatch.setattr(server, "incident_store", IncidentStore(storage))
+    assert server.incident_store.retention_days == 0
+    desk.reject(COMMAND, container=message())
+    assert len(storage.list_keys("default/message_decisions/")) == 1
+    desk.clock.now += WEEK + MARGIN + 1
+    asyncio.run(server.run_retention_pass())
+    assert storage.list_keys("default/message_decisions/") == []
 
 
 # ─── Skipped containment ─────────────────────────────────────────────────────

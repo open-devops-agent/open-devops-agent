@@ -668,9 +668,14 @@ nothing, with one exception below. The approver who clicks is told who rejected 
 says if an unexpired approval was already used or could not be cancelled. A new request for the same
 command is not affected. If a cancelled request's rejection details can't be saved or read, a later
 click can be answered as approved, but still runs nothing. A button that holds the command itself
-(Kubernetes rollback, Helm, ArgoCD, some `notify_slack` requests) needs working storage: in an outage,
-Approve runs nothing and answers that the request could not be checked, or returns an HTTP error. After
-a restart with in-memory storage, such a button works again even if it was rejected.
+(Kubernetes rollback, Helm, ArgoCD, some `notify_slack` requests) can be approved for 7 days after its
+message was sent. A later Approve click runs nothing, gets a "too old to approve" reply and is stored as
+`expired`. Only after those 7 days does the daily retention pass delete the decision kept for that
+message, whatever `AUDIT_RETENTION_DAYS` is. In an outage, Approve on such a button runs nothing and
+answers that the request is too old or could not be checked, or returns an HTTP error. After a restart
+with in-memory storage, such a button works again until the 7 days end, even if it was rejected. None of
+this protects a click on such a button that does not name its message: Approve then has no age limit,
+and Reject cancels nothing.
 
 **Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
 300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after

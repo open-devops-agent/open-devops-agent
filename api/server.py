@@ -65,6 +65,7 @@ from services.approval_store import (
     CommandApprovalStore,
     format_duration,
     format_utc,
+    message_too_old,
     reference_expiry,
 )
 from services.incident_store import IncidentStore
@@ -275,18 +276,20 @@ def _retention_org_ids() -> List[str]:
 async def run_retention_pass():
     """Run one retention pass over every configured org.
 
-    A storage failure for one org is logged and does not stop the pass
-    from attempting the remaining orgs; cancellation is never swallowed.
+    A storage failure in one cleanup of one org is logged and does not stop the
+    pass from attempting the remaining ones; cancellation is never swallowed.
     """
+    approvals = CommandApprovalStore(incident_store.storage)
     for org_id in _retention_org_ids():
-        try:
-            deleted = incident_store.apply_retention(org_id)
-            if inspect.isawaitable(deleted):
-                await deleted
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            log.error("Retention cleanup failed", org_id=org_id, error=str(e))
+        for clean_up in (incident_store.apply_retention, approvals.prune_message_decisions):
+            try:
+                result = clean_up(org_id)
+                if inspect.isawaitable(result):
+                    await result
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.error("Retention cleanup failed", org_id=org_id, cleanup=clean_up.__name__, error=str(e))
 
 
 async def _retention_loop():
@@ -1506,19 +1509,22 @@ async def _handle_slack_action(
                 approver_id=actor_id,
             )
         expires_at = reference_expiry(cmd)
-        if expires_at is not None and time.time() >= expires_at:
+        message = _slack_message(payload)
+        expired = ""
+        if expires_at is None and message is not None and message_too_old(message[1]):
+            expired = "This request is too old to approve; nothing was run by this click"
+        elif expires_at is not None and time.time() >= expires_at:
+            expired = f"This approval expired at {format_utc(expires_at)}; nothing was run"
+        if expired:
             _record_slack_decision(org_id, incident_id, "expired", actor_id, actor_name, cmd)
             return JSONResponse(
                 {
                     "response_type": "ephemeral",
                     "replace_original": False,
-                    "text": (
-                        f"⌛ This approval expired at {format_utc(expires_at)}; nothing was run. "
-                        "Ask the agent to request it again."
-                    ),
+                    "text": f"⌛ {expired}. Ask the agent to request it again.",
                 }
             )
-        refusal = _claim_approval(org_id, cmd, _slack_message(payload), actor_id)
+        refusal = _claim_approval(org_id, cmd, message, actor_id)
         if refusal:
             _record_slack_decision(org_id, incident_id, "denied", actor_id, actor_name, cmd)
             return JSONResponse(

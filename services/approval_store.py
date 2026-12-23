@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -36,6 +37,9 @@ MESSAGE_DECISION_CATEGORY = "message_decisions"
 EXPIRY_NOTICE_SUMMARY_CHARS = 300
 EXPIRY_NOTICE_RETENTION_SECONDS = 7 * 86400
 LATE_APPROVAL_SECONDS = 900
+MESSAGE_APPROVAL_SECONDS = 7 * 86400
+# ``at`` can be up to 300 s behind Slack's message timestamp, and a click may be in progress elsewhere.
+MESSAGE_DECISION_MARGIN_SECONDS = 3600
 
 
 def bounded_ttl(value, default: int = APPROVAL_TTL_SECONDS) -> int:
@@ -67,6 +71,18 @@ def reference_identifier(reference: str) -> Optional[str]:
 def reference_expiry(reference: str) -> Optional[int]:
     identifier = reference_identifier(reference)
     return None if identifier is None else int(identifier[:8], 16)
+
+
+def message_too_old(message_ts: str) -> bool:
+    """Whether a raw command on the Slack message sent at ``message_ts`` can no longer be approved.
+
+    A timestamp that is not a finite number has no provable age, so it counts as too old.
+    """
+    try:
+        age = time.time() - float(message_ts)
+    except ValueError:
+        return True
+    return not math.isfinite(age) or age >= MESSAGE_APPROVAL_SECONDS
 
 
 def format_utc(timestamp: float) -> str:
@@ -482,7 +498,6 @@ class CommandApprovalStore:
         digest = hashlib.sha256(json.dumps(message).encode()).hexdigest()
         key = self.storage.org_prefix(current_org_id(), MESSAGE_DECISION_CATEGORY, f"{digest}.json")
         record = _decision_record(decision, user_id)
-        # shortcut: one small record per message is kept forever, add a cleanup when raw buttons expire
         if self._create_atomically(key, record):
             return None
         earlier = self.storage.get_json(key)
@@ -491,3 +506,19 @@ class CommandApprovalStore:
         if decision == "rejected" and earlier["decision"] != "rejected":
             self.storage.put_json(key, record)
         return earlier
+
+    def prune_message_decisions(self, org_id: str) -> None:
+        """Delete decisions on messages that are too old to approve.
+
+        A record whose age is unknown is kept: it may be a rejection that still counts.
+        """
+        cutoff = time.time() - MESSAGE_APPROVAL_SECONDS - MESSAGE_DECISION_MARGIN_SECONDS
+        for key in self.storage.list_keys(self.storage.org_prefix(org_id, MESSAGE_DECISION_CATEGORY) + "/"):
+            try:
+                record = self.storage.get_json(key)
+                if not isinstance(record, dict) or type(record.get("at")) is not int:
+                    raise ValueError("The record has no integer time")
+                if record["at"] < cutoff:
+                    self.storage.delete(key)
+            except Exception as exc:
+                log.warning("message_decision_kept", key=key, error=str(exc))
