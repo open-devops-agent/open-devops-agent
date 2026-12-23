@@ -45,7 +45,7 @@ from collectors.gcp import GCPCollector
 from collectors.azure import AzureCollector
 from collectors.server import ServerCollector
 from collectors.security_scanner import SecurityScanner
-from tools.containment import stale_containment_reason
+from tools.containment import record_containment_outcome, stale_containment_reason
 from tools.executor import SafeExecutor
 from tools.safety import MUTATING_AGENT_TOOLS, check_emergency_stop_for_tool
 from tools.k8s_tools import K8sTools
@@ -1549,7 +1549,7 @@ class DevOpsAgent:
         started: datetime,
         duration: float,
     ) -> None:
-        """Save the outcome of an approved action to the incident's logs (scrubbed by save_log)."""
+        """Save the outcome of an approved action to the incident's logs (scrubbed) and its containment record."""
         if error is not None:
             outcome = "error"
         elif result.get("emergency_stop"):
@@ -1589,6 +1589,11 @@ class DevOpsAgent:
             log.error(
                 "Could not record approved action", org_id=org_id, incident_id=incident_id, error=str(exc)
             )
+        try:
+            storage = self.incident_store.storage
+        except AttributeError:
+            return
+        record_containment_outcome(storage, org_id, reference, outcome, finished)
 
     async def _collect_context(self, context: dict) -> dict:
         """Enrich the incident context with collected data."""

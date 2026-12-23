@@ -10,7 +10,8 @@ Every action follows the same steps:
 3. Build the exact change and its reverse, retain the change behind an approval
    reference and post it to Slack. Nothing runs until an allow-listed approver
    clicks Approve, whatever AUTO_APPLY says, and the emergency stop blocks it.
-4. Record the action, its reverse and (for IP blocks) its expiry.
+4. Record the action and its reverse, then what happened to the request. An
+   IP block's expiry counts from when it was applied.
 
 Nothing here deletes anything. Undoing an isolation or an IP block removes a
 rule, which the executor never does, so the reverse command is recorded for a
@@ -37,6 +38,7 @@ from services.approval_store import (
     reference_identifier,
 )
 from services.org_context import current_org_id
+from services.pii_scrubber import scrub_value
 from tools.safety import emergency_stop_block, is_emergency_stop_active
 
 log = structlog.get_logger()
@@ -51,6 +53,18 @@ _LABEL = "devops-agent/quarantine"
 
 MAX_BLOCK_HOURS = 24 * 30
 PRECHECK_CATEGORY = "containment_precheck"
+OPEN_CATEGORY = "containment_open"
+OPEN_RETENTION_SECONDS = 86400
+# Outcomes not listed (blocked, emergency_stop, denied) ran nothing and leave the status alone.
+OUTCOME_STATUS = {
+    "succeeded": "applied",
+    "failed": "failed",
+    "error": "failed",
+    "skipped": "skipped",
+    "rejected": "rejected",
+    "expired": "expired",
+}
+FINAL_STATUSES = ("applied", "failed", "skipped")
 POD_PHASES_GONE = ("Succeeded", "Failed")
 # Evidence is stored, not sent to the model, so keep it whole (#206).
 EVIDENCE_TIMEOUT_SEC = int(os.getenv("EVIDENCE_TIMEOUT_SEC", "180"))
@@ -152,7 +166,7 @@ class ContainmentTools:
         evidence_commands: Dict[str, str],
         dry_run: bool,
         extra: Optional[dict] = None,
-        expires_at: Optional[str] = None,
+        duration_hours: Optional[float] = None,
         precheck: Optional[dict] = None,
     ) -> dict:
         if is_emergency_stop_active():
@@ -168,8 +182,8 @@ class ContainmentTools:
             "reverse_note": "Run by a human: the agent never removes rules or deletes resources.",
             **(extra or {}),
         }
-        if expires_at:
-            proposal["expires_at"] = expires_at
+        if duration_hours:
+            proposal["duration_hours"] = duration_hours
         if dry_run:
             return {"dry_run": True, "requires_approval": True, **proposal}
 
@@ -182,6 +196,20 @@ class ContainmentTools:
             return {"success": False, "blocked": True, "error": f"Could not request approval: {exc}", **proposal}
         if precheck and self.incident_store is not None:
             save_precheck(self.incident_store.storage, current_org_id(), reference, precheck)
+        # Saved before the request is sent, so that a fast click finds the record.
+        if self.incident_store is not None:
+            record = {
+                **proposal,
+                "incident_id": incident_id,
+                "org_id": current_org_id(),
+                "approval_reference": reference,
+                "status": "pending_approval",
+                "requested_at": datetime.now(timezone.utc).isoformat(),
+            }
+            log_key = self.incident_store.save_log(
+                current_org_id(), incident_id, f"containment-{action_id}.json", record
+            )
+            save_open_record(self.incident_store.storage, current_org_id(), reference, log_key, record)
         encoded = base64.b64encode(reference.encode()).decode()
         if self.notifier is not None:
             text = (
@@ -189,25 +217,10 @@ class ContainmentTools:
                 f"Change:\n```{chr(10).join(commands)}```\n"
                 f"Reverse (manual):\n```{chr(10).join(reverse)}```"
             )
-            if expires_at:
-                text += f"\nExpires: {expires_at} (you'll get a reminder)"
+            if duration_hours:
+                text += f"\nExpires {duration_hours:g}h after it is applied (you'll get a reminder)"
             await self.notifier.send_approval_request(text, reference, encoded)
 
-        record = {
-            **proposal,
-            "incident_id": incident_id,
-            "org_id": current_org_id(),
-            "approval_reference": reference,
-            "status": "pending_approval",
-            "requested_at": datetime.now(timezone.utc).isoformat(),
-        }
-        if self.incident_store is not None:
-            self.incident_store.save_log(current_org_id(), incident_id, f"containment-{action_id}.json", record)
-            if expires_at:
-                storage = self.incident_store.storage
-                storage.put_json(
-                    storage.org_prefix(current_org_id(), "containment_expiry", f"{action_id}.json"), record
-                )
         log.info("containment_requested", action=action, action_id=action_id, incident_id=incident_id)
         return {
             "blocked": True,
@@ -380,7 +393,6 @@ class ContainmentTools:
                 raise ContainmentError(f"expires_hours must be between 0 and {MAX_BLOCK_HOURS}")
         except (ContainmentError, TypeError, ValueError) as exc:
             return {"success": False, "error": str(exc)}
-        expires_at = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
         cidr = str(net)
         tag = uuid4().hex[:8]
         q_res = shlex.quote(resource)
@@ -399,7 +411,7 @@ class ContainmentTools:
             commands = [
                 f"gcloud compute firewall-rules create {name} --network {q_res} --direction INGRESS "
                 f"--action DENY --rules all --priority 100 --source-ranges {cidr} "
-                f"--description {shlex.quote(f'devops-ai-agent {incident_id} expires {expires_at}')}"
+                f"--description {shlex.quote(f'devops-ai-agent {incident_id} expires {hours:g}h after creation')}"
             ]
             reverse = [f"gcloud compute firewall-rules update {name} --disabled"]
             evidence = {"rules": f"gcloud compute firewall-rules list --filter network~{q_res}"}
@@ -427,12 +439,16 @@ class ContainmentTools:
             evidence_commands=evidence,
             dry_run=dry_run,
             extra={"target": {"provider": provider, "cidr": cidr, "resource": resource}},
-            expires_at=expires_at,
+            duration_hours=hours,
         )
 
 
 async def remind_expired_blocks(storage, notifier, org_id: str, now: Optional[datetime] = None) -> int:
-    """Post a Slack reminder (with the reverse command) for each expired IP block, once."""
+    """Post a Slack reminder (with the reverse command) for each expired IP block, once.
+
+    A record that is still `pending_approval` was written at request time by an older
+    version. Its block may have been applied, so it is reminded about like the others.
+    """
     now = now or datetime.now(timezone.utc)
     sent = 0
     for key in storage.list_keys(storage.org_prefix(org_id, "containment_expiry")):
@@ -457,11 +473,69 @@ async def remind_expired_blocks(storage, notifier, org_id: str, now: Optional[da
     return sent
 
 
-def precheck_key(storage, org_id: str, reference: str) -> Optional[str]:
+def _approval_key(storage, org_id: str, category: str, reference: Optional[str]) -> Optional[str]:
     identifier = reference_identifier(reference)
     if identifier is None:
         return None
-    return storage.org_prefix(org_id, PRECHECK_CATEGORY, f"{identifier}.json")
+    return storage.org_prefix(org_id, category, f"{identifier}.json")
+
+
+def save_open_record(storage, org_id: str, reference: str, log_key: str, record: dict) -> None:
+    """Keep the unscrubbed record and its log key where a click, which knows only the reference, finds them."""
+    storage.put_json(
+        _approval_key(storage, org_id, OPEN_CATEGORY, reference),
+        {"reference": reference, "expires_at": reference_expiry(reference), "log_key": log_key, "record": record},
+    )
+
+
+def record_containment_outcome(
+    storage, org_id: str, reference: Optional[str], outcome: str, at: datetime
+) -> None:
+    """Set the status of the containment record behind an approval. Never raises."""
+    status = OUTCOME_STATUS.get(outcome)
+    try:
+        key = _approval_key(storage, org_id, OPEN_CATEGORY, reference)
+        if status is None or key is None:
+            return
+        entry = storage.get_json(key)
+        if not isinstance(entry, dict) or entry.get("reference") != reference:
+            return
+        record = entry["record"]
+        if status not in FINAL_STATUSES and record["status"] != "pending_approval":
+            return
+        record["status"] = status
+        if status in ("applied", "failed"):
+            record["applied_at"] = at.isoformat()
+        if status == "applied" and record.get("duration_hours"):
+            record["expires_at"] = (at + timedelta(hours=record["duration_hours"])).isoformat()
+        # First, so that a later write that fails cannot leave a finished run for the sweep to expire.
+        storage.put_json(key, entry)
+        if "expires_at" in record:
+            storage.put_json(storage.org_prefix(org_id, "containment_expiry", f"{record['action_id']}.json"), record)
+        storage.put_json(entry["log_key"], scrub_value(record))
+        if status in FINAL_STATUSES:
+            storage.delete(key)
+    except Exception as exc:
+        log.error(
+            "containment_status_not_saved", org_id=org_id, reference=reference, outcome=outcome, error=str(exc)
+        )
+
+
+def expire_open_records(storage, org_id: str) -> None:
+    """Mark requests whose approval lapsed as expired, and drop open records a day after that."""
+    now = datetime.now(timezone.utc)
+    for key in storage.list_keys(storage.org_prefix(org_id, OPEN_CATEGORY)):
+        entry = storage.get_json(key)
+        if not isinstance(entry, dict) or entry["expires_at"] > now.timestamp():
+            continue
+        if entry["record"]["status"] == "pending_approval":
+            record_containment_outcome(storage, org_id, entry["reference"], "expired", now)
+        elif entry["expires_at"] + OPEN_RETENTION_SECONDS <= now.timestamp():
+            storage.delete(key)
+
+
+def precheck_key(storage, org_id: str, reference: str) -> Optional[str]:
+    return _approval_key(storage, org_id, PRECHECK_CATEGORY, reference)
 
 
 def save_precheck(storage, org_id: str, reference: str, precheck: dict) -> None:
