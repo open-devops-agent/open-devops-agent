@@ -4,6 +4,7 @@ from unittest.mock import ANY, AsyncMock
 
 import httpx
 import pytest
+from structlog.testing import capture_logs
 
 from api import server
 from services.approval_store import (
@@ -16,6 +17,7 @@ from services.approval_store import (
 from services.org_context import org_credentials
 from storage.memory_storage import MemoryStorage
 from tests.test_slack_approvers import approval_value, decisions, env, post_action
+from tests.test_slack_click_replies import slack as answering_slack
 from tools.notify import SlackNotifier
 
 
@@ -100,6 +102,44 @@ async def test_unposted_approval_is_not_tracked(storage, monkeypatch):
     reference = CommandApprovalStore().retain("kubectl rollout undo deployment/api")
     await SlackNotifier().send_approval_request("Rollback `api`", reference, "")
     assert storage.list_keys("default/approval_expiry") == []
+
+
+def failed_posts(logs):
+    return [entry for entry in logs if entry["event"] == "Slack notification failed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 404, 500, 302])
+@pytest.mark.parametrize("approval", [True, False], ids=["approval", "plain message"])
+async def test_a_refused_post_is_logged_and_not_tracked(storage, answering_slack, monkeypatch, approval, status):
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://slack.example/T0HOOK")
+    answering_slack.answer = lambda request: httpx.Response(
+        status, headers={"Location": "https://evil.example/T0HOOK"}, text=f"refused {request.url}"
+    )
+    reference = CommandApprovalStore().retain("kubectl rollout undo deployment/api")
+    with capture_logs() as logs:
+        if approval:
+            assert await SlackNotifier().send_approval_request("Rollback `api`", reference, "") is None
+        else:
+            assert await SlackNotifier().send_message("Rolled back") is None
+
+    assert len(answering_slack.requests) == 1
+    assert failed_posts(logs) == [
+        {"event": "Slack notification failed", "log_level": "error", "status_code": status}
+    ]
+    assert "T0HOOK" not in repr(logs)
+    assert storage.list_keys("default/approval_expiry") == []
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_post_logs_no_failure_and_is_tracked(storage, slack):
+    reference = CommandApprovalStore().retain("kubectl rollout undo deployment/api")
+    with capture_logs() as logs:
+        await SlackNotifier().send_approval_request("Rollback `api`", reference, "")
+
+    assert len(slack) == 1
+    assert failed_posts(logs) == []
+    assert len(storage.list_keys("default/approval_expiry")) == 1
 
 
 @pytest.mark.asyncio

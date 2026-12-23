@@ -220,10 +220,14 @@ class SlackNotifier:
 
         async with httpx.AsyncClient(timeout=10) as client:
             try:
-                await client.post(self._webhook_url(), json=payload)
+                response = await client.post(self._webhook_url(), json=payload)
             except Exception as e:
                 log.error("Slack notification failed", error=str(e))
                 return
+        if not response.is_success:
+            # Not raise_for_status(): its message contains the webhook URL, which lets anyone post.
+            log.error("Slack notification failed", status_code=response.status_code)
+            return
 
         if approvable and reference_expiry(approval_command) is not None:
             try:
