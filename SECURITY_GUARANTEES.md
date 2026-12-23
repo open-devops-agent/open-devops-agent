@@ -17,7 +17,7 @@
 - Per-org settings can tighten the platform's safety settings, never loosen them. An org can turn `AUTO_APPLY` on only when `MAX_ORG_AUTO_APPLY` (default: the platform's own `AUTO_APPLY`) allows it; a value above that is refused when saved and ignored when used. An org's `ALLOWED_NAMESPACES` can only narrow the platform's list ([services/org_boundaries.py](services/org_boundaries.py)).
 - Org credentials encrypted at rest when `ENCRYPT_CREDENTIALS=true` + `CREDENTIALS_MASTER_KEY` ([services/credential_crypto.py](services/credential_crypto.py)); otherwise plaintext JSON
 - API keys never logged
-- Org config, docs and audit routes require a bearer token: `API_ADMIN_TOKEN` (platform admin) or `API_ORG_TOKENS` with roles (`org=…`, `org:viewer=…`, `org:approver=…`, `org:admin=…`). Hierarchy admin > approver > viewer. Fails closed with 503 when no token is configured ([api/api_auth.py](api/api_auth.py)).
+- Org config, containment, docs and audit routes require a bearer token: `API_ADMIN_TOKEN` (platform admin) or `API_ORG_TOKENS` with roles (`org=…`, `org:viewer=…`, `org:approver=…`, `org:admin=…`). Hierarchy admin > approver > viewer. Fails closed with 503 when no token is configured ([api/api_auth.py](api/api_auth.py)).
 
 **Code Security:**
 - No shell injection vulnerabilities
@@ -56,7 +56,7 @@ Slack actions verify Slack signatures and request timestamps with `SLACK_SIGNING
 
 **Layer 2: Authorization**
 
-Org config, docs and audit routes check a bearer token against `API_ADMIN_TOKEN` (every org, admin role) or `API_ORG_TOKENS` entries (`org=token` or `org:role=token`). Write routes require admin; read routes accept viewer+. A token for one org gets 403 on another; routes return 503 when no token is configured ([api/api_auth.py](api/api_auth.py)). The MCP server's `sse`/`streamable-http` transports require `MCP_AUTH_TOKEN`, can be bound to one org with `MCP_ORG_ID`, and only expose `configure_org_credentials` with `MCP_ALLOW_CREDENTIAL_WRITE=true` ([devops_mcp/auth.py](devops_mcp/auth.py)). Keep deployment-level access controls in place as well.
+Org config, containment, docs and audit routes check a bearer token against `API_ADMIN_TOKEN` (every org, admin role) or `API_ORG_TOKENS` entries (`org=token` or `org:role=token`). Write routes require admin; read routes accept viewer+. A token for one org gets 403 on another; routes return 503 when no token is configured ([api/api_auth.py](api/api_auth.py)). The MCP server's `sse`/`streamable-http` transports require `MCP_AUTH_TOKEN`, can be bound to one org with `MCP_ORG_ID`, and only expose `configure_org_credentials` with `MCP_ALLOW_CREDENTIAL_WRITE=true` ([devops_mcp/auth.py](devops_mcp/auth.py)). Keep deployment-level access controls in place as well.
 
 **Layer 3: Encryption**
 

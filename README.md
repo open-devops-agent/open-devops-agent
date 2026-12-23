@@ -329,7 +329,7 @@ Copy [mcp-config.example.json](https://github.com/open-devops-agent/open-devops-
 
 Alerts and notifications go to **their** Slack. API calls use **their** tokens. You do not need to host org secrets on the platform.
 
-### MCP tools (32 total)
+### MCP tools (70 total)
 
 **DevOps actions** (same as the built-in agent): `get_k8s_context`, `run_kubectl`, `get_github_logs`, `sync_argocd_app`, `helm_rollback`, `get_cloud_resource`, and more.
 
@@ -342,6 +342,7 @@ Alerts and notifications go to **their** Slack. API calls use **their** tokens. 
 | `enqueue_incident` | Queue an incident for the background worker |
 | `diagnose_incident` | Run the full Claude agent loop with the org's Anthropic key |
 | `get_incident_audit` | Fetch org-scoped audit history |
+| `list_containment` | List active isolations, cordons, disabled keys and IP blocks with their reverse commands |
 | `list_org_docs` / `get_org_doc` | Read runbooks and policies |
 
 ### Register credentials via API (multi-tenant webhook server)
@@ -647,6 +648,7 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://localhost:8000/audit?org_id=a
 | `DELETE` | `/orgs/{org}/config` | Revoke all or `?keys=` selected credentials |
 | `GET` | `/orgs/{org}/config/audit` | Credential change history (keys only) |
 | `GET` | `/orgs/{org}/config/status` | Which credentials are configured |
+| `GET` | `/orgs/{org}/containment` | Containment requests with their reverse commands (`?status=applied` = active) |
 | `POST` | `/orgs/{org}/docs` | Upload runbooks & policies |
 | `GET` | `/orgs/{org}/docs` | List org documentation |
 | `POST` | `/webhook/manual` | Manually queue an incident |
