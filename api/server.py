@@ -9,6 +9,7 @@ import binascii
 import functools
 import hashlib
 import hmac
+import html
 import inspect
 import json
 import os
@@ -1296,6 +1297,11 @@ async def manual_trigger(
     return {"status": "queued", "incident_id": incident_id, "context": context}
 
 
+def _slack_literal(value: str) -> str:
+    """``value`` redacted and escaped, so it adds no mention, labelled link or end of a code span."""
+    return html.escape(scrub_text(value), quote=False).replace("`", "\uff40")
+
+
 @app.post("/slack/action")
 async def slack_action(
     request: Request,
@@ -1383,7 +1389,12 @@ async def slack_action(
             approved_by={"slack_user_id": actor_id, "slack_user_name": actor_name},
         )
         return JSONResponse(
-            {"text": f"✅ Approved by <@{actor_id}>{late_approval_note(org_id, cmd)}. Executing: `{cmd}`"}
+            {
+                "text": (
+                    f"✅ Approved by <@{actor_id}>{late_approval_note(org_id, cmd)}. "
+                    f"Executing: `{_slack_literal(cmd)}`"
+                )
+            }
         )
 
     elif action_id == "reject_action":
@@ -1430,13 +1441,13 @@ async def slack_action(
                 _escalate_rejection, org_id, incident_id, actor_id, actor_name, cmd
             )
             text = (
-                f"❌ Rejected by <@{actor_id}>. Escalating {incident_id} "
-                f"of {org_id} to on-call."
+                f"❌ Rejected by <@{actor_id}>. Escalating {_slack_literal(incident_id)} "
+                f"of {_slack_literal(org_id)} to on-call."
             )
         else:
             text = (
-                f"❌ Rejected by <@{actor_id}>. Recorded against {incident_id} of "
-                f"{org_id}; no escalation channel is configured, so nobody was paged."
+                f"❌ Rejected by <@{actor_id}>. Recorded against {_slack_literal(incident_id)} of "
+                f"{_slack_literal(org_id)}; no escalation channel is configured, so nobody was paged."
             )
         return JSONResponse({"text": text})
 
