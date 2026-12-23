@@ -77,6 +77,8 @@ from services.org_config import CredentialValidationError, OrgConfig, org_auto_a
 from services.org_context import org_agent_credentials, org_credentials
 from services.pii_scrubber import scrub_dict, scrub_text
 from tools.containment import (
+    ContainmentStatus,
+    containment_records,
     expire_open_records,
     prune_prechecks,
     record_containment_outcome,
@@ -823,6 +825,16 @@ async def org_config_status(org_id: str, authorization: Optional[str] = Header(N
     """Which credentials are configured for this org (values never returned)."""
     require_org_access(org_id, authorization, min_role="viewer")
     return org_config.status(org_id)
+
+
+@app.get("/orgs/{org_id}/containment")
+async def list_containment(
+    org_id: str, status: Optional[ContainmentStatus] = None, authorization: Optional[str] = Header(None)
+):
+    """Containment requests, newest first, each with its reverse command; ``?status=applied`` lists the active ones."""
+    require_org_access(org_id, authorization, min_role="viewer")
+    records = containment_records(incident_store.storage, org_id, status)
+    return {"org_id": org_id, "total": len(records), "containment": records}
 
 
 @app.post("/orgs/{org_id}/docs")

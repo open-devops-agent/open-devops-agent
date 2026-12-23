@@ -13,7 +13,7 @@ All incident data is **org-scoped** and stored in cloud object storage (S3, MinI
 | `/health` | None (liveness probe; returns only `{"status": "ok"}`) |
 | `/status` | `Authorization: Bearer <token>` with viewer role or above, the same as `/audit` |
 | `/metrics` | None, or `Authorization: Bearer <METRICS_TOKEN>` when `METRICS_TOKEN` is set |
-| `/audit`, `/orgs/{org_id}/config*`, `/orgs/{org_id}/docs*` | `Authorization: Bearer <token>`: `API_ADMIN_TOKEN` (any org) or the org's own token from `API_ORG_TOKENS`. See [Management API tokens](#management-api-tokens) |
+| `/audit`, `/orgs/{org_id}/config*`, `/orgs/{org_id}/containment`, `/orgs/{org_id}/docs*` | `Authorization: Bearer <token>`: `API_ADMIN_TOKEN` (any org) or the org's own token from `API_ORG_TOKENS`. See [Management API tokens](#management-api-tokens) |
 | `/webhook/github` | `X-Hub-Signature-256` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/manual` | `X-Hub-Signature-256` **or** `X-Webhook-Signature` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/alertmanager`, `/webhook/grafana` | HMAC signature as above, **or** `Authorization: Bearer <WEBHOOK_SECRET>` (Alertmanager and Grafana cannot sign bodies) |
@@ -426,6 +426,59 @@ Delete a document.
   "path": "runbooks/k8s-oom.md"
 }
 ```
+
+---
+
+## Containment
+
+### `GET /orgs/{org_id}/containment`
+
+Lists the org's [containment](THREAT_DETECTION.md#containment-approval-gated) requests, newest first, each
+with the commands that reverse it. Needs a viewer, approver or admin token for the org. The list is never
+cut short, so it has no `limit`.
+
+**Query parameters:**
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `status` | string | every status | `applied` (active containment), `pending_approval`, `failed`, `skipped`, `rejected` or `expired` |
+
+**Response 200:**
+
+```json
+{
+  "org_id": "acme-corp",
+  "total": 1,
+  "containment": [
+    {
+      "action": "disable_access_key",
+      "action_id": "disable_access_key-5e0f9a1c",
+      "incident_id": "INC-20260617120000-a1b2c3",
+      "status": "applied",
+      "description": "disable AWS key `[REDACTED_AWS_KEY]` of `ci-bot`",
+      "target": { "provider": "aws", "user": "ci-bot", "access_key_id": "[REDACTED_AWS_KEY]" },
+      "reverse": [
+        "aws iam update-access-key --user-name ci-bot --access-key-id [REDACTED_AWS_KEY] --status Active",
+        "aws iam delete-user-policy --user-name ci-bot --policy-name AgentRevokeOlderSessions"
+      ],
+      "reverse_note": "Run by a human: the agent never removes rules or deletes resources.",
+      "requested_at": "2026-06-17T12:03:00+00:00",
+      "applied_at": "2026-06-17T12:05:02+00:00"
+    }
+  ]
+}
+```
+
+IP blocks also have `duration_hours` and, once applied, `expires_at`.
+
+- **A `reverse` command that contains a `[REDACTED_…]` placeholder is incomplete.** Fill in the value
+  before you run it.
+- A change that someone reversed by hand stays `applied`, because the agent does not see that.
+
+See [Listing active containment](THREAT_DETECTION.md#listing-active-containment) for where to find a
+redacted value, which other statuses to check for active changes, and how long records are kept.
+
+**Response 422:** Unknown `status`.
 
 ---
 
