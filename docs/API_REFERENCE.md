@@ -661,6 +661,9 @@ button runs. Run such a command yourself after checking it, or have it rewritten
 An approval command containing a backtick, which the message shows as `｀` but a shell runs as
 command substitution, and an approval command too long to show whole in one Slack text block (over
 2,975 characters once `&`, `<` and `>` are escaped) get no buttons either, and the message says why.
+The same goes for a command that is shown whole but too long for a button: Slack allows 2,000
+characters in a button's value, which holds the organisation ID, the incident ID and the
+base64-encoded command. With IDs of usual length that leaves about 1,440 bytes for the command.
 
 **Rejection:** once a rejection has cancelled the approval, a later Approve click on that message runs
 nothing, with one exception below. The approver who clicks is told who rejected the request and when

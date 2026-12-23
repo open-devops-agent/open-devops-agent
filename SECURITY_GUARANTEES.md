@@ -362,7 +362,7 @@ After immediate checks pass, `FixVerifier` repeats the same target checks over t
 
 **5. Failure Reporting and Rollback Tools:**
 
-The agent saves the verification result and attempts a Slack notification when `SLACK_WEBHOOK_URL` is configured, using warning severity when verification fails ([result handling](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L42)). Delivery is not guaranteed: the notifier logs exceptions from the HTTP POST and does not check the response status ([notifier request handling](tools/notify.py#L103)). This completion path does not automatically roll back a failed or unstable fix ([result handling](agent/core.py#L1124)). Kubernetes, ArgoCD, and Helm rollback tools are separate actions available to the agent ([tool dispatch](agent/core.py#L1451), [ArgoCD dispatch](agent/core.py#L1530), [Helm dispatch](agent/core.py#L1550)).
+The agent saves the verification result and attempts a Slack notification when `SLACK_WEBHOOK_URL` is configured, using warning severity when verification fails ([result handling](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L122)). Delivery is not guaranteed: the notifier logs an exception from the HTTP POST or a response status that is not a success, and does not retry ([notifier request handling](tools/notify.py#L221)). This completion path does not automatically roll back a failed or unstable fix ([result handling](agent/core.py#L1124)). Kubernetes, ArgoCD, and Helm rollback tools are separate actions available to the agent ([tool dispatch](agent/core.py#L1451), [ArgoCD dispatch](agent/core.py#L1530), [Helm dispatch](agent/core.py#L1550)).
 
 ---
 
@@ -380,7 +380,7 @@ The agent saves the verification result and attempts a Slack notification when `
 
 **When Fix Fails:**
 - Failed immediate checks return `status="failed"`; failed stability monitoring returns `status="unstable"` ([verification results](tools/fix_verifier.py#L101)).
-- Verification results are saved; a Slack notification is attempted when `SLACK_WEBHOOK_URL` is configured, without guaranteed delivery. The agent's result includes verification separately from `resolved` ([agent result handling](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L42), [request handling](tools/notify.py#L103)).
+- Verification results are saved; a Slack notification is attempted when `SLACK_WEBHOOK_URL` is configured, without guaranteed delivery. The agent's result includes verification separately from `resolved` ([agent result handling](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L122), [request handling](tools/notify.py#L221)).
 - Review the result before deciding on further remediation; automatic rollback is not part of this verification path ([agent finalization](agent/core.py#L1124)).
 
 ---
@@ -574,7 +574,7 @@ jq '.timestamp > "2026-06-12T12:00:00Z"' audit.log
 - Claude analysis uses collected context and tools ([agent API call](agent/core.py#L1199)).
 - Evidence checks validate final responses ([grounding](agent/grounding.py#L152)).
 - Actions classified as successful remediation on normal completion trigger immediate checks and, if those pass, a requested 300-second stability window ([agent finalization](agent/core.py#L1110), [verifier](tools/fix_verifier.py#L101)).
-- Results can be failed or unstable; they are recorded without automatic rollback by this path. A Slack notification is attempted when `SLACK_WEBHOOK_URL` is configured, without guaranteed delivery ([verification outcomes](tools/fix_verifier.py#L101), [result handling](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L42), [request handling](tools/notify.py#L103)).
+- Results can be failed or unstable; they are recorded without automatic rollback by this path. A Slack notification is attempted when `SLACK_WEBHOOK_URL` is configured, without guaranteed delivery ([verification outcomes](tools/fix_verifier.py#L101), [result handling](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L122), [request handling](tools/notify.py#L221)).
 
 ---
 
@@ -654,7 +654,7 @@ jq '.timestamp > "2026-06-12T12:00:00Z"' audit.log
 ✅ **Verification** - Immediate and stability checks report fix outcomes ([FixVerifier](tools/fix_verifier.py#L70)).
 ✅ **Advisory scanning** - CIS/SOC2/PCI-labelled configuration findings ([SecurityScanner](collectors/security_scanner.py#L280)).
 ✅ **Transparent** - Complete audit trail, full documentation
-✅ **Failure reporting** - Verification results saved; Slack notification attempted when `SLACK_WEBHOOK_URL` is configured, without guaranteed delivery ([agent finalization](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L42), [request handling](tools/notify.py#L103)).
+✅ **Failure reporting** - Verification results saved; Slack notification attempted when `SLACK_WEBHOOK_URL` is configured, without guaranteed delivery ([agent finalization](agent/core.py#L1124), [notifier configuration check](tools/notify.py#L122), [request handling](tools/notify.py#L221)).
 ✅ **Database optional** - No DB access by default; enable only after security review
 
 **The agent is production-ready for enterprise deployment.**
