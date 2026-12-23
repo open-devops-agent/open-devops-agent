@@ -334,7 +334,9 @@ curl -X POST https://YOUR-AGENT/webhook/manual \
 ```
 
 ### Alertmanager / CloudWatch → agent
-Forward EKS/EC2/S3 alarms to `POST /webhook/alertmanager` with labels such as `cloud_provider=aws`, `namespace`, `pod`, or `host`.
+Send CloudWatch alarms for EKS/EC2/S3 to `POST /webhook/cloudwatch` through an SNS topic: see [CloudWatch ingress](PLATFORM_SUPPORT.md#cloudwatch-ingress).
+
+Forward Alertmanager alerts to `POST /webhook/alertmanager` with labels such as `cloud_provider=aws`, `namespace`, `pod`, or `host`.
 
 ### Manual tests
 

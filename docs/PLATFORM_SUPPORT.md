@@ -71,8 +71,9 @@ remediation tool. See [runbook templates](runbooks/README.md).
 4. Add `@webhook-<name>` to the message of each monitor the agent should handle. `Triggered` and
    `Re-Triggered` alerts become incidents; other transitions are acknowledged and ignored. A re-trigger
    of the same firing within `ALERT_DEDUPE_WINDOW_SEC` does not create a second incident.
-5. Tag monitors with `service:`, `kube_namespace:` and `pod_name:` where they apply, so the agent knows
-   where to look.
+5. Tag monitors with `service:`, `kube_namespace:`, `pod_name:` and `host:` where they apply, so the
+   agent knows where to look. A server alert with neither a `host:` tag nor a hostname is checked on the
+   agent's own machine.
 
 ### CloudWatch ingress
 
