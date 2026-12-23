@@ -23,6 +23,7 @@ from pathlib import Path
 from uuid import uuid4
 from typing import Any, Dict, List, Optional, Union
 
+import httpx
 import structlog
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -1297,13 +1298,71 @@ async def manual_trigger(
     return {"status": "queued", "incident_id": incident_id, "context": context}
 
 
+def _slack_response_url(value: Any) -> Optional[httpx.URL]:
+    """The click's ``response_url`` if it is Slack's, else None: an unsigned payload can name any host."""
+    if value is None:
+        return None
+    try:
+        url = httpx.URL(value)
+    except (TypeError, ValueError, httpx.InvalidURL):
+        url = None
+    if (
+        url is None
+        or url.scheme != "https"
+        or url.raw_host not in (b"hooks.slack.com", b"hooks.slack-gov.com")
+        or url.userinfo
+        or url.port not in (None, 443)
+    ):
+        log.warning("slack_response_url_refused")
+        return None
+    return url
+
+
 def _slack_literal(value: str) -> str:
     """``value`` redacted and escaped, so it adds no mention, labelled link or end of a code span."""
     return html.escape(scrub_text(value), quote=False).replace("`", "\uff40")
 
 
+async def _post_slack_reply(url: httpx.URL, reply: dict) -> None:
+    """Post a button reply. A failure is only logged: the approved work is queued behind this."""
+    try:
+        async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+            response = await client.post(url, json=reply)
+        if not response.is_success:
+            log.warning("slack_reply_failed", status_code=response.status_code)
+    except Exception as exc:  # its message can contain the URL, which lets anyone post
+        log.warning("slack_reply_failed", error_type=type(exc).__name__)
+
+
 @app.post("/slack/action")
 async def slack_action(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_slack_signature: str = Header(None, alias="X-Slack-Signature"),
+    x_slack_request_timestamp: str = Header(None, alias="X-Slack-Request-Timestamp"),
+):
+    """Handle a button click; Slack shows a reply to a Block Kit button only through its ``response_url``."""
+    work = BackgroundTasks()
+    response = await _handle_slack_action(request, work, x_slack_signature, x_slack_request_timestamp)
+
+    from urllib.parse import parse_qs
+    payload = json.loads(parse_qs((await request.body()).decode()).get("payload", ["{}"])[0])
+    url = _slack_response_url(payload.get("response_url"))
+    if url is not None:
+        action_id = payload.get("actions", [{}])[0].get("action_id", "")
+        reply = {
+            # Only a default: a refused or expired click's reply brings its own response_type, which wins.
+            "response_type": "in_channel" if action_id in ("approve_action", "reject_action") else "ephemeral",
+            "replace_original": False,
+            **json.loads(response.body),
+        }
+        background_tasks.add_task(_post_slack_reply, url, reply)
+        response = Response(status_code=200)
+    background_tasks.add_task(work)
+    return response
+
+
+async def _handle_slack_action(
     request: Request,
     background_tasks: BackgroundTasks,
     x_slack_signature: str = Header(None, alias="X-Slack-Signature"),
