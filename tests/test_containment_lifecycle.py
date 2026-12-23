@@ -196,11 +196,14 @@ def test_rejected_request_stays_rejected_after_it_expires(desk, clock):
     assert desk.record()["status"] == "rejected"
 
 
-def test_rejected_request_can_still_be_approved(desk):
+def test_rejected_request_cannot_be_approved_later(desk):
     request = desk.request("block_ip", **BLOCK)
     desk.reject(request)
-    desk.approve(request)
-    assert desk.record()["status"] == "applied"
+    reply = desk.approve(request)
+    assert "rejected this request" in reply and "nothing was run" in reply
+    assert desk.changes == []
+    record = desk.record()
+    assert record["status"] == "rejected" and "applied_at" not in record
 
 
 def test_click_after_expiry_marks_it_expired(desk, clock):
