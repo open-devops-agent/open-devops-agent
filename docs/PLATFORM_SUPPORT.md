@@ -13,6 +13,9 @@ What the agent does for each platform or incident type, and where the rest is tr
 | Linux (Debian, RHEL family), Windows Server | **Built-in** | OS-aware server collector over SSH |
 | Alertmanager, Grafana | **Built-in** | `POST /webhook/alertmanager`, `/webhook/grafana` |
 | PagerDuty (alert ingress) | **Built-in** | `POST /webhook/pagerduty` (V3 subscription, signed) |
+| Datadog (alert ingress) | **Built-in** | `POST /webhook/datadog` ([setup](#datadog-ingress)) |
+| AWS CloudWatch (alert ingress) | **Built-in** | `POST /webhook/cloudwatch`, an SNS subscription ([setup](#cloudwatch-ingress)) |
+| Azure Monitor (alert ingress) | **Built-in** | `POST /webhook/azure-monitor`, common alert schema ([setup](#azure-monitor-ingress)) |
 | TLS renewal with certbot | **Built-in** | `renew_certificates` (dry run first; DNS-01 and wildcard) |
 | TLS outside certbot (ACM, cert-manager, Cloudflare) | **Manual** | [Runbook template](runbooks/tls-certificate-renewal.md) + manual webhook |
 | CircleCI, Bitbucket Pipelines | **Manual**, planned in #76 | [Runbook template](runbooks/ci-circleci-bitbucket-pipelines.md) + `type: cicd` with `raw_logs` |
@@ -34,6 +37,78 @@ remediation tool. See [runbook templates](runbooks/README.md).
 3. Incidents on `PAGERDUTY_SERVICE_ID` (where the agent creates its own escalations), and incidents
    whose key is an agent incident ID, are ignored so the two never loop. Retried deliveries of the same
    trigger create one incident.
+
+### Datadog ingress
+
+1. In Datadog: open the **Webhooks** integration and add a webhook with a name and the URL
+   `https://<agent>/webhook/datadog`. Leave **Encode as form** unchecked.
+2. Set the custom headers. An org with its own `WEBHOOK_SECRET` must send that secret and `X-Org-ID`.
+   Leave `X-Org-ID` out only when you send the platform secret for the agent's own `ORG_ID`:
+
+   ```json
+   {"Authorization": "Bearer <WEBHOOK_SECRET>", "X-Org-ID": "<org>"}
+   ```
+
+3. Set the payload. The agent answers 400 to a payload without `alert_transition`, so Datadog's
+   default payload does not work:
+
+   ```json
+   {
+     "alert_id": "$ALERT_ID",
+     "alert_transition": "$ALERT_TRANSITION",
+     "alert_cycle_key": "$ALERT_CYCLE_KEY",
+     "alert_priority": "$ALERT_PRIORITY",
+     "alert_scope": "$ALERT_SCOPE",
+     "event_title": "$EVENT_TITLE",
+     "event_msg": "$TEXT_ONLY_MSG",
+     "hostname": "$HOSTNAME",
+     "tags": "$TAGS",
+     "link": "$LINK",
+     "date": "$DATE"
+   }
+   ```
+
+4. Add `@webhook-<name>` to the message of each monitor the agent should handle. `Triggered` and
+   `Re-Triggered` alerts become incidents; other transitions are acknowledged and ignored. A re-trigger
+   of the same firing within `ALERT_DEDUPE_WINDOW_SEC` does not create a second incident.
+5. Tag monitors with `service:`, `kube_namespace:`, `pod_name:` and `host:` where they apply, so the
+   agent knows where to look. The agent uses the host only when it is a host name. A server alert
+   without one is checked on the agent's own machine.
+
+### CloudWatch ingress
+
+SNS cannot send custom headers, so the secret is part of the URL. Anyone who can read the subscription can
+see it, so prefer an org's own secret (`PATCH /orgs/{org}/config` with `WEBHOOK_SECRET`) to the platform
+one, and make it URL-safe: `openssl rand -hex 32`. The agent hides the token in its own access log; a
+reverse proxy in front of it logs the full URL unless you configure it not to.
+
+1. Create a standard SNS topic, or use one your alarms already notify. Optionally set its
+   `SignatureVersion` attribute to `2`, so that SNS signs with SHA256 instead of SHA1.
+2. Add an **HTTPS** subscription with the endpoint
+   `https://<agent>/webhook/cloudwatch?token=<secret>&org_id=<org>`. An org's own secret always needs
+   `org_id`, also for the agent's own `ORG_ID`. Leave it out only when you use the platform secret for
+   that org. Leave **raw message delivery** off: it removes the signature.
+3. The agent verifies the confirmation message and confirms the subscription itself. For this and for the
+   signing certificate it needs outbound HTTPS to `sns.<region>.amazonaws.com`.
+4. Set the topic as the notification for the **In alarm** state of your alarms. Other states are
+   acknowledged and ignored.
+
+The agent looks the alarm's resource up in its own `AWS_REGION`.
+
+### Azure Monitor ingress
+
+Action groups cannot send custom headers either, so the advice above about the secret in the URL applies
+here too.
+
+1. In Azure Monitor: **Alerts → Action groups → Create**, and add an action of type **Webhook** with the URI
+   `https://<agent>/webhook/azure-monitor?token=<secret>&org_id=<org>`. An org's own secret always needs
+   `org_id`, also for the agent's own `ORG_ID`. Leave it out only when you use the platform secret for
+   that org.
+2. Enable the **common alert schema** for that action. Other schemas are refused with 400.
+3. Attach the action group to your alert rules. `Fired` alerts become incidents; `Resolved` ones are
+   acknowledged and ignored.
+
+The agent looks the alert's resource up in its own `AZURE_SUBSCRIPTION_ID`.
 
 ## Cloud Providers
 
@@ -408,9 +483,9 @@ data = await collector.collect({
 | System | Integration Method | Setup Difficulty |
 |--------|-------------------|------------------|
 | Prometheus/AlertManager | Webhook receiver | Easy |
-| Datadog | Webhook integration | Easy |
-| AWS CloudWatch | EventBridge + Lambda | Medium |
-| Azure Monitor | Action Group webhook | Easy |
+| Datadog | Webhook with a custom payload → `POST /webhook/datadog` ([setup](#datadog-ingress)) | Easy |
+| AWS CloudWatch | SNS HTTPS subscription → `POST /webhook/cloudwatch` ([setup](#cloudwatch-ingress)) | Easy |
+| Azure Monitor | Action group webhook → `POST /webhook/azure-monitor` ([setup](#azure-monitor-ingress)) | Easy |
 | PagerDuty | V3 webhook → `POST /webhook/pagerduty` (triggered and reopened incidents), plus outgoing escalation | Easy |
 | Grafana | Alert notification channel | Easy |
 
@@ -427,17 +502,6 @@ receivers:
 
 route:
   receiver: 'devops-ai-agent'
-```
-
-### Datadog
-
-**Configuration:**
-```json
-{
-  "name": "DevOps AI Agent",
-  "message": "@webhook-devops-ai-agent {{alert_title}}",
-  "query": "avg(last_5m):..."
-}
 ```
 
 ---

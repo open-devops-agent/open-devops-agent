@@ -39,6 +39,7 @@ dependencies = [
     "slack-sdk>=3.29.0",
     "PyGithub>=2.3.0",
     "prometheus-client>=0.20.0",
+    "cryptography>=50.0.2",
     "python-multipart>=0.0.9",
     "mcp[cli]>=1.9.0,<2.0.0",
 ]

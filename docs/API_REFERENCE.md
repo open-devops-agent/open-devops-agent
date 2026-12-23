@@ -17,6 +17,8 @@ All incident data is **org-scoped** and stored in cloud object storage (S3, MinI
 | `/webhook/github` | `X-Hub-Signature-256` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/manual` | `X-Hub-Signature-256` **or** `X-Webhook-Signature` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/alertmanager`, `/webhook/grafana` | HMAC signature as above, **or** `Authorization: Bearer <WEBHOOK_SECRET>` (Alertmanager and Grafana cannot sign bodies) |
+| `/webhook/datadog` | The same as Alertmanager and Grafana |
+| `/webhook/cloudwatch`, `/webhook/azure-monitor` | The same, **or** `?token=<WEBHOOK_SECRET>` in the URL (SNS and Azure action groups cannot send headers). CloudWatch messages must also carry a valid SNS signature |
 | `/slack/action` | `X-Slack-Signature` + `X-Slack-Request-Timestamp` keyed with `SLACK_SIGNING_SECRET` (configured in Slack app settings; required, **503** if unset) |
 
 ### Management API tokens
@@ -65,8 +67,12 @@ curl -X POST http://localhost:8000/webhook/manual \
 - `/webhook/manual` and `/webhook/alertmanager` accept either header, but `X-Hub-Signature-256`
   **takes precedence**: if it is present and invalid, `X-Webhook-Signature` is not consulted and the
   request is rejected. `/webhook/github` accepts only `X-Hub-Signature-256`.
-- `/webhook/alertmanager` and `/webhook/grafana` also accept `Authorization: Bearer <WEBHOOK_SECRET>`,
-  compared in constant time. A valid bearer token is accepted even if a signature header is also present.
+- `/webhook/alertmanager`, `/webhook/grafana`, `/webhook/datadog`, `/webhook/cloudwatch` and
+  `/webhook/azure-monitor` also accept `Authorization: Bearer <WEBHOOK_SECRET>`, compared in constant
+  time. A valid bearer token is accepted even if a signature header is also present.
+- `/webhook/cloudwatch` and `/webhook/azure-monitor` also accept the secret as the query parameter
+  `token`, which is used instead of the `Authorization` header when both are present, and the org as
+  `org_id`, which is used when `X-Org-ID` is absent. The agent writes `token=***` in its access log.
 - When `WEBHOOK_SECRET` is unset or empty, webhooks fail closed: requests are rejected with **503**
   `Webhook authentication is not configured...` (an org with its own secret still works, see below).
   The server still starts, and `/health` and `/metrics` are unaffected.
@@ -147,9 +153,10 @@ curl -X PUT http://localhost:8000/orgs/acme/config \
 
 Then:
 
-- Requests for `acme` must send `X-Org-ID: acme` (or, on `/webhook/manual`, `"org_id": "acme"` in the
-  body) and sign, or send a bearer or GitLab token, with **acme's** secret. The platform `WEBHOOK_SECRET`
-  is refused for `acme` with **401**.
+- Requests for `acme` must send `X-Org-ID: acme` and sign, or send a bearer or GitLab token, with
+  **acme's** secret. The platform `WEBHOOK_SECRET` is refused for `acme` with **401**.
+- Some routes also take the org without the header: `/webhook/manual` reads `"org_id": "acme"` in the
+  body, and `/webhook/cloudwatch` and `/webhook/azure-monitor` read `org_id=acme` in the URL.
 - A request authenticated with acme's secret can only queue work for `acme`. The header takes
   precedence over `org_id` in the body or in alert labels. Claiming another org with acme's secret fails with **401**.
 - A request signed with the platform secret that would route an alert into `acme`, for example through an
@@ -547,6 +554,102 @@ again) is a new incident.
 ```
 
 **Response 401:** Missing or invalid bearer token / signature (when `WEBHOOK_SECRET` is set).
+
+---
+
+### `POST /webhook/datadog`
+
+Receive Datadog monitor alerts. Datadog must send the custom payload shown in the
+[setup steps](PLATFORM_SUPPORT.md#datadog-ingress).
+
+**Headers:**
+
+| Header | Required | Description |
+|--------|----------|-------------|
+| `Authorization` | Yes, or sign instead (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | `Bearer <WEBHOOK_SECRET>`, set in the Datadog webhook's custom headers |
+| `X-Hub-Signature-256` or `X-Webhook-Signature` | Alternative to `Authorization` | HMAC SHA-256 of the raw body |
+| `X-Org-ID` | With an org's own secret | Organization ID (custom header). Without it the platform secret and the agent's `ORG_ID` apply |
+
+Only the `Triggered` and `Re-Triggered` transitions are queued, with `source: "datadog"`. Every tag that
+has a value becomes a label. `kube_namespace`, `pod_name` and `service` tags also set `namespace`, `pod`
+and `service`, and the `host` tag or else the hostname sets `node`. A value is used only when it is a
+valid name.
+`severity` is `critical` for P1 and P2, `info` for P4 and P5, and otherwise `warning`.
+
+**Response 200:** `{"status": "queued", "incident_ids": ["..."]}`, or for any other transition
+`{"status": "ignored", "transition": "Recovered"}`.
+
+**Repeat notifications:** a delivery with the same `alert_id`, `alert_cycle_key` and `alert_scope` within
+`ALERT_DEDUPE_WINDOW_SEC` returns `"status": "duplicate"`, as for Grafana.
+
+**Response 400:** `alert_transition` or `alert_id` is missing: the custom payload is not set.
+
+**Response 401:** Missing or invalid bearer token / signature (when `WEBHOOK_SECRET` is set).
+
+---
+
+### `POST /webhook/cloudwatch`
+
+Receive CloudWatch alarms through an Amazon SNS HTTPS subscription
+([setup steps](PLATFORM_SUPPORT.md#cloudwatch-ingress)).
+
+**Query parameters and headers:**
+
+| Name | Required | Description |
+|------|----------|-------------|
+| `token` (query) | Yes, or use a header instead (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | `WEBHOOK_SECRET`, or the org's own |
+| `org_id` (query) | With an org's own secret | Organization ID, when `X-Org-ID` is absent. Without either, the platform secret and the agent's `ORG_ID` apply |
+| `Authorization`, `X-Hub-Signature-256`, `X-Webhook-Signature`, `X-Org-ID` | No | The same as Grafana; SNS cannot send them |
+
+After the token, the agent checks the SNS signature. The signing certificate must come from the SNS
+endpoint of the topic's own region, and the message must be no more than about an hour old. Then:
+
+| Message | Result |
+|---|---|
+| `SubscriptionConfirmation` | The agent confirms the subscription at that SNS endpoint and never requests `SubscribeURL`: `{"status": "confirmed", "topic_arn": "..."}` |
+| Alarm in the `ALARM` state | Queued with `source: "cloudwatch"` and `type: "cloud_aws"` (`security` for security alerts) |
+| Any other alarm state | `{"status": "ignored", "state": "OK"}` |
+| Any other message, or `UnsubscribeConfirmation` | `{"status": "ignored", "reason": "..."}` |
+
+The metric's dimensions become labels, and the ones that name a resource the AWS collector reads set
+`resource_type` and `resource_id`. This covers EC2, Auto Scaling, Lambda, RDS, ElastiCache, DynamoDB, S3,
+load balancers (classic and application), Elastic Beanstalk, EKS and log groups. The context also has
+`region`, `account_id`, `alarm_arn` and, for a composite alarm, `alarm_rule`.
+
+**Repeat notifications:** the same alarm with the same `StateChangeTime` within
+`ALERT_DEDUPE_WINDOW_SEC` returns `"status": "duplicate"`, as for Grafana.
+
+**Response 400:** Not an SNS message, for example because raw message delivery is on.
+
+**Response 401:** Missing or invalid token (when `WEBHOOK_SECRET` is set), or `Invalid SNS signature`.
+
+**Response 502 / 503:** SNS did not confirm the subscription (502), or the signing certificate could not
+be fetched (503). SNS retries both.
+
+---
+
+### `POST /webhook/azure-monitor`
+
+Receive Azure Monitor alerts from an action group webhook that uses the common alert schema
+([setup steps](PLATFORM_SUPPORT.md#azure-monitor-ingress)).
+
+**Query parameters and headers:** the same as `POST /webhook/cloudwatch`.
+
+Alerts whose `monitorCondition` is `Fired` are queued with `source: "azure_monitor"` and
+`type: "cloud_azure"` (`security` for security alerts). The first ID in `alertTargetIDs`, and then in
+`configurationItems`, that the Azure collector can read sets `resource_type`, `resource_id` and
+`params.resource_group`. All targets are in `alert_target_ids`. `severity` is `critical` for Sev0 and
+Sev1, `warning` for Sev2 and `info` for Sev3 and Sev4.
+
+**Response 200:** `{"status": "queued", "incident_ids": ["..."]}`, or for any other condition
+`{"status": "ignored", "condition": "Resolved"}`.
+
+**Repeat notifications:** a delivery with the same `alertId` within `ALERT_DEDUPE_WINDOW_SEC` returns
+`"status": "duplicate"`, as for Grafana.
+
+**Response 400:** The payload does not use the common alert schema.
+
+**Response 401:** Missing or invalid token (when `WEBHOOK_SECRET` is set).
 
 ---
 

@@ -434,9 +434,9 @@ docs, because a diagnosis can quote attacker-controlled log text and the agent r
 
 **Monitoring Systems:**
 - Prometheus/AlertManager
-- Datadog (via manual webhook / planned)
-- CloudWatch (via manual webhook / planned)
-- Azure Monitor (via manual webhook / planned)
+- Datadog (alert webhook)
+- CloudWatch (alarms through SNS)
+- Azure Monitor (action group webhook)
 - PagerDuty
 
 **CI/CD Platforms:**
@@ -502,7 +502,7 @@ self.collectors['my_platform'] = MyPlatformCollector()
 | **CI/CD** | GitHub Actions, GitLab CI, Jenkins, Azure DevOps, Bamboo |
 | **Cloud** | AWS (EC2, ECS, Lambda, RDS), GCP (GCE, Cloud Run, Functions), Azure (VMs, AKS, Functions) |
 | **Containers** | Kubernetes, Docker, ArgoCD |
-| **Monitoring** | Prometheus Alertmanager (built-in); Datadog, CloudWatch, Azure Monitor (via manual webhook / planned) |
+| **Monitoring** | Prometheus Alertmanager, Datadog, CloudWatch, Azure Monitor (built-in) |
 | **Notifications** | Slack, PagerDuty |
 
 ### Intelligent Automation
