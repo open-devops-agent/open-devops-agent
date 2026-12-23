@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import uuid4
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import httpx
 import structlog
@@ -60,6 +60,7 @@ from services import metrics
 from services.approval_store import (
     LATE_APPROVAL_SECONDS,
     ApprovalExpiryNotices,
+    CommandApprovalStore,
     format_duration,
     format_utc,
     reference_expiry,
@@ -1470,6 +1471,12 @@ async def _handle_slack_action(
                     ),
                 }
             )
+        refusal = _claim_approval(org_id, cmd, _slack_message(payload), actor_id)
+        if refusal:
+            _record_slack_decision(org_id, incident_id, "denied", actor_id, actor_name, cmd)
+            return JSONResponse(
+                {"response_type": "ephemeral", "replace_original": False, "text": refusal}
+            )
         _record_slack_decision(org_id, incident_id, "approved", actor_id, actor_name, cmd)
         background_tasks.add_task(
             agent.execute_approved_action,
@@ -1525,6 +1532,7 @@ async def _handle_slack_action(
                     ),
                 }
             )
+        warning = _cancel_approval(org_id, cmd, _slack_message(payload), actor_id) if cmd else ""
         _record_slack_decision(org_id, incident_id, "rejected", actor_id, actor_name, cmd)
         if _escalation_ready():
             background_tasks.add_task(
@@ -1539,9 +1547,78 @@ async def _handle_slack_action(
                 f"❌ Rejected by <@{actor_id}>. Recorded against {_slack_literal(incident_id)} of "
                 f"{_slack_literal(org_id)}; no escalation channel is configured, so nobody was paged."
             )
-        return JSONResponse({"text": text})
+        return JSONResponse({"text": text + warning})
 
     return JSONResponse({"text": "Unknown action"})
+
+
+def _slack_message(payload: dict) -> Optional[Tuple[str, str]]:
+    """Channel and timestamp of the message whose button was clicked, or None."""
+    container = payload.get("container")
+    if not isinstance(container, dict):
+        return None
+    channel_id, message_ts = container.get("channel_id"), container.get("message_ts")
+    if not all(isinstance(item, str) and item for item in (channel_id, message_ts)):
+        return None
+    return channel_id, message_ts
+
+
+def _claim_approval(
+    org_id: str, command: str, message: Optional[Tuple[str, str]], actor_id: str
+) -> Optional[str]:
+    """Take an Approve click, or say why the request can no longer be approved."""
+    is_reference = reference_expiry(command) is not None
+    if not is_reference and message is None:
+        return None
+    try:
+        with org_credentials(org_id):
+            store = CommandApprovalStore()
+            earlier = (
+                store.rejection(command)
+                if is_reference
+                else store.decide_message(message, "approved", actor_id)
+            )
+    except Exception as exc:
+        log.warning("approval_rejection_check_failed", org_id=org_id, error=str(exc))
+        if is_reference:  # a rejected reference is spent, so it runs nothing anyway
+            return None
+        return "⚠️ This request could not be checked, so nothing was run by this click. Try again."
+    if not earlier or earlier["decision"] != "rejected":
+        return None
+    return (
+        f"⛔ <@{earlier['slack_user_id']}> rejected this request at {format_utc(earlier['at'])}; "
+        "nothing was run by this click. Ask the agent to request it again."
+    )
+
+
+def _cancel_approval(
+    org_id: str, command: str, message: Optional[Tuple[str, str]], actor_id: str
+) -> str:
+    """Stop later Approve clicks. Returns what the reply must add when that did not work."""
+    expires_at = reference_expiry(command)
+    cancelled = None
+    try:
+        with org_credentials(org_id):
+            store = CommandApprovalStore()
+            if expires_at is not None:
+                cancelled = store.reject(command, actor_id)
+            elif message is not None:
+                earlier = store.decide_message(message, "rejected", actor_id)
+                cancelled = not earlier or earlier["decision"] == "rejected"
+    except Exception as exc:  # the rejection is still recorded and escalated
+        log.error("approval_not_cancelled", org_id=org_id, error=str(exc))
+    if cancelled or (expires_at is not None and time.time() >= expires_at):
+        return ""
+    if cancelled is None:
+        until = "" if expires_at is None else f" until {format_utc(expires_at)}"
+        return (
+            " The approval could not be cancelled, so the request may still be open to an "
+            f"Approve click{until}; click Reject again."
+        )
+    return (
+        " The approval was already used or is no longer on record, so the change may already "
+        "have run and this rejection did not stop it."
+    )
 
 
 def late_approval_note(org_id: str, command: str) -> str:

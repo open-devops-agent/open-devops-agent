@@ -67,11 +67,12 @@ from tools.code_review import CodeReviewTools, detect_platform_from_url
 from collectors.database_policy import check_database_access
 from services.incident_store import IncidentStore
 from services.approval_store import CommandApprovalStore
-from tools.containment import ContainmentTools
+from tools.containment import ContainmentTools, delete_precheck
 from services.org_docs import OrgDocs
 from services.org_context import org_agent_credentials
 from services.metrics import record_llm_usage, record_threat_findings, record_tool_call, record_verification
 from services.pii_scrubber import scrub_dict, scrub_text, scrub_value
+from storage.base import StorageProvider
 
 log = structlog.get_logger()
 
@@ -1497,6 +1498,8 @@ class DevOpsAgent:
                     org_id, incident_id, command, approved_by, result, error,
                     started, time.monotonic() - clock,
                 )
+            if not result.get("blocked"):
+                self._delete_precheck(org_id, command)
             if result.get("emergency_stop"):
                 await self.notifier.send_message(
                     f"🛑 Emergency stop active — approved action blocked for `{incident_id}`:\n```{command}```"
@@ -1507,12 +1510,22 @@ class DevOpsAgent:
                 f"{status} for `{incident_id}`:\n```{command}```\nResult: {scrub_text(result.get('stdout', ''))}"
             )
 
-    async def _stale_containment(self, org_id: str, command: str) -> Optional[str]:
+    def _incident_storage(self) -> Optional[StorageProvider]:
         try:
-            storage = self.incident_store.storage
+            return self.incident_store.storage
         except AttributeError:
             return None
+
+    async def _stale_containment(self, org_id: str, command: str) -> Optional[str]:
+        storage = self._incident_storage()
+        if storage is None:
+            return None
         return await stale_containment_reason(self.executor, storage, org_id, command)
+
+    def _delete_precheck(self, org_id: str, command: str) -> None:
+        storage = self._incident_storage()
+        if storage is not None:
+            delete_precheck(storage, org_id, command)
 
     async def _skip_stale_containment(
         self,
@@ -1525,9 +1538,20 @@ class DevOpsAgent:
         duration: float,
     ) -> None:
         try:
-            CommandApprovalStore().resolve(command)
-        except RuntimeError as exc:
+            spent = CommandApprovalStore().resolve(command) is not None
+        except Exception as exc:
             log.warning("stale_containment_reference_not_spent", error=str(exc))
+            effect = (
+                "This run changed nothing, but its approval could not be used up: it may still be "
+                "approved until it expires, and each click checks the target again first."
+            )
+        else:
+            effect = "Nothing changed." if spent else (
+                "This run changed nothing, but its approval had already expired or been used "
+                "or rejected by another click."
+            )
+            if spent:
+                self._delete_precheck(org_id, command)
         message = f"{reason}; the approved containment was not run."
         self._record_approved_action(
             org_id, incident_id, command, approved_by,
@@ -1535,7 +1559,7 @@ class DevOpsAgent:
             None, started, duration,
         )
         await self.notifier.send_message(
-            f"⏭️ Approved containment skipped for `{incident_id}`: {message} Nothing changed.\n```{command}```"
+            f"⏭️ Approved containment skipped for `{incident_id}`: {message} {effect}\n```{command}```"
         )
 
     def _record_approved_action(

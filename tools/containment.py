@@ -548,6 +548,17 @@ def save_precheck(storage, org_id: str, reference: str, precheck: dict) -> None:
         log.warning("containment_precheck_not_saved", error=str(exc))
 
 
+def delete_precheck(storage, org_id: str, reference: str) -> None:
+    """Best effort, once the approval is spent: ``prune_prechecks`` removes what is left."""
+    key = precheck_key(storage, org_id, reference)
+    if key is None:
+        return
+    try:
+        storage.delete(key)
+    except Exception as exc:
+        log.warning("containment_precheck_not_deleted", error=str(exc))
+
+
 def gcp_key_verdict(output: str, key_id: Optional[str]) -> Optional[str]:
     if not key_id:
         return None
@@ -590,7 +601,6 @@ async def stale_containment_reason(executor, storage, org_id: str, reference: st
         return None
     if not isinstance(record, dict) or record.get("reference") != reference:
         return None
-    storage.delete(key)
     command = record.get("command")
     if not isinstance(command, str) or not command:
         return None

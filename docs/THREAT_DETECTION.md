@@ -143,9 +143,11 @@ Every request:
    gets no reminder.
 5. **Re-checks the target when approved** (`isolate_pod`, `cordon_node`, GCP `disable_access_key`). Before the change runs, a
    read-only `kubectl get` checks that the pod still exists and is not `Succeeded` or `Failed`, or that
-   the node still exists and is not already cordoned. If not, the change is skipped, the approval is
-   spent, the outcome is recorded as `skipped` and Slack says why. If the check itself fails (cluster
-   unreachable, kubectl missing), the approved change runs as before.
+   the node still exists and is not already cordoned. If not, the change is skipped, the outcome is
+   recorded as `skipped`, Slack says why, and the approval is spent, so it can't run the change later. If
+   the approval can't be spent (storage unavailable), Slack says that it may still be approved until it
+   expires; the next click checks the target again. If the check itself fails (cluster unreachable,
+   kubectl missing, saved check unreadable), the approved change runs as before.
    For a GCP `disable_access_key`, a read-only `gcloud iam service-accounts keys list` does the same and
    skips the change when the key is already disabled. A key that is missing from the list runs as
    before. AWS keys are not re-checked: the approved change also revokes sessions issued before the

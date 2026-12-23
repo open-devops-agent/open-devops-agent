@@ -180,14 +180,14 @@ def test_precheck_verdict(kind, result, expected):
 
 
 @pytest.mark.asyncio
-async def test_stale_reason_names_the_target_and_removes_the_record(storage):
+async def test_stale_reason_names_the_target_and_keeps_the_record(storage):
     reference = retain()
     save_precheck(storage, "acme", reference, pod_precheck())
     executor = Executor({"success": False, "stderr": "Error from server (NotFound): pods not found"})
     reason = await stale_containment_reason(executor, storage, "acme", reference)
     assert reason == "Pod `prod/api-6d9f` no longer exists"
     assert executor.calls == [POD_CHECK]
-    assert storage.get_json(precheck_key(storage, "acme", reference)) is None
+    assert storage.get_json(precheck_key(storage, "acme", reference))["command"] == POD_CHECK
 
 
 @pytest.mark.asyncio

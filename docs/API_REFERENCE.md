@@ -648,17 +648,27 @@ If redaction changed anything (a password, token, key or other secret-looking te
 has no Approve or Reject buttons and says why: an approver must be able to read everything a
 button runs. Run such a command yourself after checking it, or have it rewritten without the secret.
 
+**Rejection:** once a rejection has cancelled the approval, a later Approve click on that message runs
+nothing, with one exception below. The approver who clicks is told who rejected the request and when
+(stored as `denied`), or gets the expiry reply once it has expired. The first rejection's confirmation
+says if an unexpired approval was already used or could not be cancelled. A new request for the same
+command is not affected. If a cancelled request's rejection details can't be saved or read, a later
+click can be answered as approved, but still runs nothing. A button that holds the command itself
+(Kubernetes rollback, Helm, ArgoCD, some `notify_slack` requests) needs working storage: in an outage,
+Approve runs nothing and answers that the request could not be checked, or returns an HTTP error. After
+a restart with in-memory storage, such a button works again even if it was rejected.
+
 **Expiry:** an approval button stays usable for `APPROVAL_TTL_SECONDS` (default 3600, bounded to
 300–86400); containment requests use `CONTAINMENT_APPROVAL_TTL_SECONDS` when it is set. A click after
 expiry gets an ephemeral "This approval expired at HH:MM UTC" reply, nothing runs, and the click is
 stored with the decision `expired`. Changing either setting does not affect buttons already sent: each
 reference carries its own expiry.
 
-The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If nobody
-approves it in time, the containment reminder loop (`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one
-"This approval expired unanswered" message to the channel with the request's summary; a used approval
-is never reported. An approval clicked 15 minutes or more after it was requested names its age in the
-confirmation ("requested 3h 40m ago; check it is still needed").
+The approval message shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)"). If the
+approval is neither used nor cancelled by a rejection in time, the containment reminder loop
+(`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one "This approval expired unanswered" message to the
+channel with the request's summary. An approval clicked 15 minutes or more after it was requested names
+its age in the confirmation ("requested 3h 40m ago; check it is still needed").
 
 **Content-Type:** `application/x-www-form-urlencoded`
 
