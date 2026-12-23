@@ -104,7 +104,7 @@ def datadog_alert(payload: Dict[str, Any]) -> CloudAlert:
         "namespace": labels.get("namespace"),
         "pod": labels.get("pod"),
         "service": labels.get("service"),
-        # not "host": the agent opens SSH sessions to that
+        # As the other alert routes do; "host" would also make it a fix-verification target.
         "node": labels.get("host") or _text(payload.get("hostname")) or None,
         "summary": title,
         "description": _text(payload.get("event_msg"))[:MAX_DESCRIPTION],

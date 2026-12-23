@@ -153,9 +153,10 @@ curl -X PUT http://localhost:8000/orgs/acme/config \
 
 Then:
 
-- Requests for `acme` must send `X-Org-ID: acme` (or, on `/webhook/manual`, `"org_id": "acme"` in the
-  body, or, on `/webhook/cloudwatch` and `/webhook/azure-monitor`, `org_id=acme` in the URL) and sign, or send a bearer or GitLab token, with **acme's** secret. The platform `WEBHOOK_SECRET`
-  is refused for `acme` with **401**.
+- Requests for `acme` must send `X-Org-ID: acme` and sign, or send a bearer or GitLab token, with
+  **acme's** secret. The platform `WEBHOOK_SECRET` is refused for `acme` with **401**.
+- Some routes also take the org without the header: `/webhook/manual` reads `"org_id": "acme"` in the
+  body, and `/webhook/cloudwatch` and `/webhook/azure-monitor` read `org_id=acme` in the URL.
 - A request authenticated with acme's secret can only queue work for `acme`. The header takes
   precedence over `org_id` in the body or in alert labels. Claiming another org with acme's secret fails with **401**.
 - A request signed with the platform secret that would route an alert into `acme`, for example through an
@@ -567,7 +568,7 @@ Receive Datadog monitor alerts. Datadog must send the custom payload shown in th
 |--------|----------|-------------|
 | `Authorization` | Yes, or sign instead (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | `Bearer <WEBHOOK_SECRET>`, set in the Datadog webhook's custom headers |
 | `X-Hub-Signature-256` or `X-Webhook-Signature` | Alternative to `Authorization` | HMAC SHA-256 of the raw body |
-| `X-Org-ID` | No | Organization ID (custom header) |
+| `X-Org-ID` | With an org's own secret | Organization ID (custom header). Without it the platform secret and the agent's `ORG_ID` apply |
 
 Only the `Triggered` and `Re-Triggered` transitions are queued, with `source: "datadog"`. Every tag that
 has a value becomes a label. `kube_namespace`, `pod_name` and `service` tags also set `namespace`, `pod`
@@ -596,7 +597,7 @@ Receive CloudWatch alarms through an Amazon SNS HTTPS subscription
 | Name | Required | Description |
 |------|----------|-------------|
 | `token` (query) | Yes, or use a header instead (unless `WEBHOOK_AUTH_DISABLED=true` with no secret) | `WEBHOOK_SECRET`, or the org's own |
-| `org_id` (query) | No | Organization ID, when `X-Org-ID` is absent |
+| `org_id` (query) | With an org's own secret | Organization ID, when `X-Org-ID` is absent. Without either, the platform secret and the agent's `ORG_ID` apply |
 | `Authorization`, `X-Hub-Signature-256`, `X-Webhook-Signature`, `X-Org-ID` | No | The same as Grafana; SNS cannot send them |
 
 After the token, the agent checks the SNS signature. The signing certificate must come from the SNS

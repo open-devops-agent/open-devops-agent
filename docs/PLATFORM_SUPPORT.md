@@ -42,15 +42,15 @@ remediation tool. See [runbook templates](runbooks/README.md).
 
 1. In Datadog: open the **Webhooks** integration and add a webhook with a name and the URL
    `https://<agent>/webhook/datadog`. Leave **Encode as form** unchecked.
-2. Set the custom headers. `X-Org-ID` is only needed for an org other than the agent's `ORG_ID`; an org
-   with its own `WEBHOOK_SECRET` must send that one:
+2. Set the custom headers. An org with its own `WEBHOOK_SECRET` must send that secret and `X-Org-ID`.
+   Leave `X-Org-ID` out only when you send the platform secret for the agent's own `ORG_ID`:
 
    ```json
    {"Authorization": "Bearer <WEBHOOK_SECRET>", "X-Org-ID": "<org>"}
    ```
 
-3. Set the payload. The agent refuses Datadog's default payload with 400, because it does not say whether
-   the alert is firing:
+3. Set the payload. The agent answers 400 to a payload without `alert_transition`, so Datadog's
+   default payload does not work:
 
    ```json
    {
@@ -84,8 +84,9 @@ reverse proxy in front of it logs the full URL unless you configure it not to.
 1. Create a standard SNS topic, or use one your alarms already notify. Optionally set its
    `SignatureVersion` attribute to `2`, so that SNS signs with SHA256 instead of SHA1.
 2. Add an **HTTPS** subscription with the endpoint
-   `https://<agent>/webhook/cloudwatch?token=<secret>&org_id=<org>` (leave out `org_id` for the agent's
-   own `ORG_ID`). Leave **raw message delivery** off: it removes the signature.
+   `https://<agent>/webhook/cloudwatch?token=<secret>&org_id=<org>`. An org's own secret always needs
+   `org_id`, also for the agent's own `ORG_ID`. Leave it out only when you use the platform secret for
+   that org. Leave **raw message delivery** off: it removes the signature.
 3. The agent verifies the confirmation message and confirms the subscription itself. For this and for the
    signing certificate it needs outbound HTTPS to `sns.<region>.amazonaws.com`.
 4. Set the topic as the notification for the **In alarm** state of your alarms. Other states are
@@ -99,8 +100,9 @@ Action groups cannot send custom headers either, so the advice above about the s
 here too.
 
 1. In Azure Monitor: **Alerts → Action groups → Create**, and add an action of type **Webhook** with the URI
-   `https://<agent>/webhook/azure-monitor?token=<secret>&org_id=<org>` (leave out `org_id` for the agent's
-   own `ORG_ID`).
+   `https://<agent>/webhook/azure-monitor?token=<secret>&org_id=<org>`. An org's own secret always needs
+   `org_id`, also for the agent's own `ORG_ID`. Leave it out only when you use the platform secret for
+   that org.
 2. Enable the **common alert schema** for that action. Other schemas are refused with 400.
 3. Attach the action group to your alert rules. `Fired` alerts become incidents; `Resolved` ones are
    acknowledged and ignored.

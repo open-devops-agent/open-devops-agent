@@ -49,7 +49,7 @@ WEBHOOK_SECRET=<strong-secret>
 SLACK_SIGNING_SECRET=<slack-signing-secret>
 ```
 
-With `WEBHOOK_SECRET` set, webhook handlers check HMAC-SHA256 signatures or supported shared-token headers. Alertmanager and Grafana accept bearer tokens; GitLab accepts `X-Gitlab-Token`. When the secret is unset, webhooks fail closed with 503 naming the variable to set; the server still starts, so `/health` and `/metrics` keep working ([webhook gate](api/server.py#L474), [Alertmanager/Grafana handlers](api/server.py#L971), [GitLab handler](api/server.py#L1053), [verification functions](api/webhook_auth.py#L33)).
+With `WEBHOOK_SECRET` set, webhook handlers check HMAC-SHA256 signatures or supported shared-token headers. Alertmanager, Grafana, Datadog, CloudWatch and Azure Monitor accept bearer tokens; GitLab accepts `X-Gitlab-Token`; CloudWatch and Azure Monitor also accept the secret as a `token` query parameter. When the secret is unset, webhooks fail closed with 503 naming the variable to set; the server still starts, so `/health` and `/metrics` keep working ([webhook gate](api/server.py#L474), [Alertmanager/Grafana handlers](api/server.py#L971), [GitLab handler](api/server.py#L1053), [verification functions](api/webhook_auth.py#L33)).
 
 Slack actions verify Slack signatures and request timestamps with `SLACK_SIGNING_SECRET`; without it, `/slack/action` fails closed with 503 ([Slack handler](api/server.py#L1321), [Slack verification](api/webhook_auth.py#L97)).
 
