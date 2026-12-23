@@ -751,6 +751,7 @@ def test_azure_resolved_alert_is_ignored(app):
     [
         {"schemaId": "AzureMonitorMetricAlert", "data": {"essentials": {}}},
         {"schemaId": "azureMonitorCommonAlertSchema", "data": {}},
+        {"schemaId": "azureMonitorCommonAlertSchema", "data": {"essentials": "text"}},
         {},
     ],
 )
