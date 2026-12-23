@@ -15,6 +15,7 @@ from services.org_config import OrgConfig
 from storage.memory_storage import MemoryStorage
 from tests.test_containment import READ_ONLY_PREFIXES
 from tests.test_slack_approvers import SIGNING_SECRET, approval_value, post_action, rejection_value
+from tools.containment import expire_open_records
 
 START = datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc)
 TTL = timedelta(hours=1)
@@ -405,3 +406,33 @@ def test_open_record_is_removed_a_day_after_the_approval_expired(desk, clock, cl
     desk.sweep()
     assert desk.open_records() == []
     assert desk.record()["status"] == ("rejected" if click else "expired")
+
+
+@pytest.mark.parametrize("malformed", [
+    b"{",
+    b'{"reference": "r", "record": {"status": "pending_approval"}}',
+    b'{"reference": "r", "expires_at": "soon", "record": {"status": "pending_approval"}}',
+    b'{"reference": "r", "expires_at": 0}',
+    b'{"reference": "r", "expires_at": 0, "record": "pending_approval"}',
+    b'{"reference": "r", "expires_at": 0, "record": {}}',
+    b'{"expires_at": 0, "record": {"status": "pending_approval"}}',
+], ids=[
+    "not JSON", "no expires_at", "expires_at of the wrong type", "no record", "record of the wrong type",
+    "no status", "no reference",
+])
+def test_malformed_open_record_does_not_stop_the_sweep(desk, clock, malformed):
+    desk.request("block_ip", **BLOCK)
+    key = "default/containment_open/0.json"
+    desk.storage.put_bytes(key, malformed)
+    assert desk.open_records()[0] == key
+    clock.now += TTL
+    desk.sweep()
+    assert desk.record()["status"] == "expired"
+    assert desk.storage.get_bytes(key) == malformed
+
+
+def test_storage_failure_stops_the_sweep_of_open_records(desk, monkeypatch):
+    desk.request("block_ip", **BLOCK)
+    monkeypatch.setattr(desk.storage, "get_json", MagicMock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        expire_open_records(desk.storage, "default")
