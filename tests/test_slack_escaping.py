@@ -21,7 +21,7 @@ from services.pii_scrubber import scrub_text
 from storage.memory_storage import MemoryStorage
 from tests.test_approval_expiry_notice import context_texts, slack, storage  # noqa: F401  (slack, storage: fixtures)
 from tools.argocd_tools import ArgoCDTools
-from tools.containment import ContainmentTools, remind_expired_blocks
+from tools.containment import ContainmentTools, record_containment_outcome, remind_expired_blocks
 from tools.helm_tools import HelmTools
 from tools.k8s_tools import K8sTools
 import tools.notify as notify
@@ -293,8 +293,10 @@ async def _containment(monkeypatch, call, value):
     if call == "approval incident_id":
         await ContainmentTools(_Executor(), SlackNotifier(), store).block_ip(value, "203.0.113.7", "gcp", "default")
         return
-    await ContainmentTools(_Executor(), AsyncMock(), store).block_ip(value, "203.0.113.7", "aws", "acl-0abc")
-    later = datetime.now(timezone.utc) + timedelta(days=60)
+    request = await ContainmentTools(_Executor(), AsyncMock(), store).block_ip(value, "203.0.113.7", "aws", "acl-0abc")
+    now = datetime.now(timezone.utc)
+    record_containment_outcome(storage, "default", request["command"], "succeeded", now)
+    later = now + timedelta(days=60)
     await remind_expired_blocks(storage, SlackNotifier(), "default", now=later)
 
 
