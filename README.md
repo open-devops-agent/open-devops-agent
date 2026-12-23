@@ -30,7 +30,7 @@ This agent is your **24/7 on-call teammate** that handles:
 
 - **Reduce Alert Fatigue**: Let AI handle repetitive incidents
 - **Faster MTTR**: Automated diagnosis and remediation in minutes
-- **Durable audit trail**: Org-scoped logs in S3, MinIO, GCS, or Azure Blob
+- **Durable audit trail**: Org-scoped logs on local disk or in S3, MinIO, GCS, or Azure Blob
 - **Safe by Default**: Dry-run first, approval gates, command whitelisting, PII scrubbing
 - **Grounded AI**: Requires tool evidence before claiming fixes — reduces hallucination
 - **Auto-escalation**: Creates Jira/Zoho tickets + Slack/email when the agent cannot resolve
@@ -652,6 +652,7 @@ kubectl create secret generic agent-secrets \
   --from-literal=ANTHROPIC_API_KEY=your-key \
   --from-literal=GITHUB_TOKEN=your-token \
   --from-literal=SLACK_WEBHOOK_URL=your-webhook \
+  --from-literal=STORAGE_PROVIDER=local \
   -n devops-agent
 
 # Deploy the agent
@@ -705,6 +706,33 @@ kubectl logs -f deployment/devops-agent -n devops-agent
 ---
 
 ## Configuration
+
+### Storage
+
+The incident queue, audit logs, incident logs, approvals, checkpoints and org credentials
+all live in the storage backend chosen with `STORAGE_PROVIDER`:
+
+| `STORAGE_PROVIDER` | Where data lives | Survives a restart |
+|--------------------|------------------|--------------------|
+| `memory` (default) | The server process | No |
+| `local` | Files under `STORAGE_PATH` (default `./data`) | Yes |
+| `s3`, `minio`, `gcs`, `azure` | A bucket or container (`STORAGE_BUCKET`) | Yes, and shared by every replica |
+
+`local` writes each object atomically (temporary file, then rename) with `0600` permissions,
+in directories it creates `0700`. In a container, mount a volume at `STORAGE_PATH`.
+`docker-compose.yml` runs the agent on MinIO and already mounts the `agent_data` volume at
+`STORAGE_PATH`, so changing `STORAGE_PROVIDER=minio` to `local` there is the whole switch;
+`k8s/` mounts a PersistentVolumeClaim at `STORAGE_PATH`: set `STORAGE_PROVIDER=local` in the
+Secret to use it. The ConfigMap leaves the provider alone, so an existing Secret keeps its provider.
+On `local`, org credentials are plaintext JSON on the volume (mode `0600`) unless you set
+`ENCRYPT_CREDENTIALS=true` with a `CREDENTIALS_MASTER_KEY`; set both alongside `local`.
+Only one server can use a `local` directory; run more replicas on a cloud provider.
+`local` needs a filesystem with hard links (claims are published with `os.link`), so network
+shares without them are not supported.
+
+With `memory` the server logs a warning at startup. When `ENVIRONMENT=production` it refuses to
+start on `memory`; set `ALLOW_EPHEMERAL_STORAGE=true` to start anyway and accept that a
+restart loses everything.
 
 ### Platform Setup Guides
 
@@ -808,7 +836,7 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/status   # runt
 
 ### Audit Log
 
-All agent decisions are stored per organization in cloud storage (or in-memory for dev):
+All agent decisions are stored per organization in the configured storage (local disk, cloud storage, or in-memory for dev):
 
 ```bash
 curl -H "Authorization: Bearer $API_TOKEN" "http://localhost:8000/audit?org_id=acme-corp" | jq '.'

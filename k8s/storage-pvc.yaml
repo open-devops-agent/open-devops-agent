@@ -1,0 +1,16 @@
+# Disk for STORAGE_PROVIDER=local, which you set in the Secret (mounted at STORAGE_PATH=/app/data by deployment.yaml).
+# Without it the queue, audit logs, approvals and org credentials are lost when the pod restarts.
+# For more than one replica use shared storage (STORAGE_PROVIDER=s3|gcs|azure|minio) instead.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: devops-ai-agent-data
+  namespace: devops-tools
+  labels:
+    app: devops-ai-agent
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

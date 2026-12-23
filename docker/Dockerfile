@@ -60,6 +60,10 @@ RUN useradd -m -u 1000 appuser
 # Copy application
 COPY --chown=appuser:appuser . .
 
+# Data directory for STORAGE_PROVIDER=local. A new volume mounted here takes this
+# owner and mode, so the non-root agent can write to it.
+RUN mkdir -p /app/data && chown appuser:appuser /app/data && chmod 700 /app/data
+
 USER appuser
 
 ENV PATH=/home/appuser/.local/bin:$PATH

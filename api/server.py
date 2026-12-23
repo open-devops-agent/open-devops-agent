@@ -366,6 +366,30 @@ def _ensure_storage_is_shared(lock_handle) -> None:
         )
 
 
+def _ensure_storage_is_persistent(storage) -> None:
+    """Warn that in-memory storage is lost on restart; refuse it in production (#196).
+
+    The queue, audit logs, approvals and org credentials all live in storage, so a
+    production server on MemoryStorage loses them on every restart or redeploy.
+    ALLOW_EPHEMERAL_STORAGE=true accepts that loss explicitly.
+    """
+    if not isinstance(storage, MemoryStorage):
+        return
+    log.warning(
+        "STORAGE_PROVIDER=memory: the incident queue, audit logs, approvals and org credentials "
+        "are lost on restart. Set STORAGE_PROVIDER=local (with STORAGE_PATH) or a cloud provider."
+    )
+    production = os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+    allowed = os.getenv("ALLOW_EPHEMERAL_STORAGE", "false").strip().lower() in ("true", "1", "yes")
+    if production and not allowed:
+        raise RuntimeError(
+            "Refusing to start with in-memory storage (STORAGE_PROVIDER=memory) in production "
+            "(ENVIRONMENT=production): every restart would lose the incident queue, audit logs, "
+            "approvals and org credentials. Set STORAGE_PROVIDER=local|s3|gcs|azure|minio, or "
+            "ALLOW_EPHEMERAL_STORAGE=true to accept the loss."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _queue_worker_task, _retention_task, _containment_task, _background_lock_handle, _queue_running
@@ -377,6 +401,7 @@ async def lifespan(app: FastAPI):
     _warn_missing_webhook_secrets()
     _background_lock_handle = acquire_background_worker_lock()
     try:
+        _ensure_storage_is_persistent(incident_store.storage)
         _ensure_storage_is_shared(_background_lock_handle)
         incident_queue.adopt_legacy_reviews()
         if _background_lock_handle is None:

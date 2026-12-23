@@ -13,6 +13,7 @@ from storage import factory
 from storage.base import StorageProvider
 from storage.azure_storage import AzureBlobStorage
 from storage.gcs_storage import GCSStorage
+from storage.local_storage import LocalStorage
 from storage.memory_storage import MemoryStorage
 from storage.s3_storage import S3Storage
 
@@ -230,6 +231,9 @@ class CommandApprovalStore:
                     return False
                 del self.storage._objects[key]
                 return True
+
+        if isinstance(self.storage, LocalStorage):
+            return self.storage.consume_json_if_equal(key, expected)
 
         terminal = {"consumed": True, "expires_at": expected["expires_at"]}
         if isinstance(self.storage, S3Storage):
