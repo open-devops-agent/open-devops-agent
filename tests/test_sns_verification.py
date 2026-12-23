@@ -260,6 +260,7 @@ async def test_only_recent_messages_are_accepted(aws, minutes, accepted):
         ({"Message": {"AlarmName": "x"}}, "Message"),
         ({"Message": "\ud800"}, "UTF-8"),
         ({"MessageId": 7}, "MessageId"),
+        ({"MessageId": None}, "MessageId"),
         ({"MessageId": "a\nSubject\nb"}, "MessageId"),
         ({"Subject": "a\rb"}, "Subject"),
         ({"Timestamp": "yesterday"}, "Timestamp"),
@@ -271,19 +272,10 @@ async def test_only_recent_messages_are_accepted(aws, minutes, accepted):
         ({"Signature": None}, "Signature"),
     ],
 )
-async def test_a_malformed_field_is_refused_before_any_request(aws, fields, reason):
+async def test_a_malformed_or_missing_field_is_refused_before_any_request(aws, fields, reason):
+    message = {**sign(notification()), **fields}
     with pytest.raises(SnsMessageError, match=reason):
-        await sns.verify_message({**sign(notification()), **fields})
-    assert aws.requests == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["Message", "MessageId", "Timestamp", "TopicArn", "Type"])
-async def test_a_missing_field_is_refused(aws, name):
-    message = sign(notification())
-    del message[name]
-    with pytest.raises(SnsMessageError, match=name):
-        await sns.verify_message(message)
+        await sns.verify_message({k: v for k, v in message.items() if v is not None})
     assert aws.requests == []
 
 
@@ -303,8 +295,11 @@ async def test_an_unusable_certificate_is_refused(aws, pem, reason):
         await sns.verify_message(sign(notification()))
 
 
-def unreachable(request):
-    raise httpx.ConnectError("no route", request=request)
+def failing(error):
+    def answer(request):
+        raise error("no answer", request=request)
+
+    return answer
 
 
 @pytest.mark.asyncio
@@ -315,9 +310,10 @@ def unreachable(request):
         lambda request: httpx.Response(302, headers={"Location": "https://example.net/cert.pem"}),
         lambda request: httpx.Response(200, content=certificate() + b"\n" * 64 * 1024),
         lambda request: httpx.Response(200, text="<html>not a certificate</html>"),
-        unreachable,
+        failing(httpx.ConnectError),
+        failing(httpx.ReadTimeout),
     ],
-    ids=["404", "redirect", "oversize", "not-pem", "network-error"],
+    ids=["404", "redirect", "oversize", "not-pem", "unreachable", "timeout"],
 )
 async def test_a_certificate_that_cannot_be_fetched_is_a_temporary_failure(aws, answer):
     good, aws.pem = aws.pem, answer
@@ -370,9 +366,10 @@ async def test_confirmation_requests_our_own_url_not_the_subscribe_url(aws):
     [
         lambda request: httpx.Response(400),
         lambda request: httpx.Response(302, headers={"Location": "https://example.net/"}),
-        unreachable,
+        failing(httpx.ConnectError),
+        failing(httpx.ReadTimeout),
     ],
-    ids=["400", "redirect", "network-error"],
+    ids=["400", "redirect", "unreachable", "timeout"],
 )
 async def test_a_failed_confirmation_is_a_temporary_failure(aws, answer):
     aws.confirm = answer

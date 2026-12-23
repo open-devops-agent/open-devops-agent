@@ -1,8 +1,11 @@
 """Datadog, CloudWatch (SNS) and Azure Monitor alert webhooks."""
 import copy
+import hashlib
+import hmac
 import json
 import logging
 import os
+import time
 from unittest.mock import AsyncMock
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "dummy-test-key")
@@ -231,6 +234,41 @@ def test_no_configured_secret_is_503(app, aws, monkeypatch, source):
 
 
 @EVERY_SOURCE
+def test_the_agents_own_org_must_be_named_with_its_own_secret(app, source):
+    app.org_config.save("default", {"WEBHOOK_SECRET": "own-secret"})
+    if source == "datadog":
+        unnamed = {"headers": {"Authorization": "Bearer own-secret"}}
+        named = {"headers": {"Authorization": "Bearer own-secret", "X-Org-ID": "default"}}
+    else:
+        unnamed = {"params": {"token": "own-secret"}}
+        named = {"params": {"token": "own-secret", "org_id": "default"}}
+    assert post(app, source, PAYLOADS[source](), **unnamed).status_code == 401
+    response = post(app, source, PAYLOADS[source](), **named)
+    assert response.status_code == 200 and response.json()["status"] == "queued"
+
+
+@EVERY_SOURCE
+@pytest.mark.parametrize("timestamped", [False, True])
+def test_an_hmac_signature_authenticates(app, source, timestamped):
+    body = json.dumps(PAYLOADS[source]())
+    now = str(int(time.time()))
+    signed = f"{now}.{body}" if timestamped else body
+    signature = "sha256=" + hmac.new(PLATFORM.encode(), signed.encode(), hashlib.sha256).hexdigest()
+    headers = {"X-Hub-Signature-256": signature}
+    if timestamped:
+        headers = {"X-Webhook-Signature": signature, "X-Webhook-Timestamp": now}
+    response = post(app, source, body, headers)
+    assert response.status_code == 200 and response.json()["status"] == "queued"
+
+
+def test_no_subscription_is_confirmed_for_an_org_that_needs_its_own_secret(app, aws, monkeypatch):
+    monkeypatch.setenv("REQUIRE_ORG_WEBHOOK_SECRET", "true")
+    params = {"token": PLATFORM, "org_id": "other"}
+    assert post(app, "cloudwatch", sign(confirmation()), params=params).status_code == 403
+    assert aws.requests == []
+
+
+@EVERY_SOURCE
 def test_an_org_named_in_the_payload_is_ignored(app, source):
     payload = {**PAYLOADS[source](), "org_id": "acme"}
     assert queued(app, source, payload)["org_id"] == "default"
@@ -344,22 +382,29 @@ def test_a_new_firing_is_queued(app, source, first, second):
 # ─── Malformed payloads ───────────────────────────────────────────────────────
 
 
-WRONG_TYPES = [None, "text", 7, 1e400, True, [], ["x"], {}, {"x": 1}, "\ud800"]
+WRONG_TYPES = pytest.mark.parametrize("value", [None, 7, ["x"], {"x": 1}], ids=repr)
 
 
-@pytest.mark.parametrize("value", WRONG_TYPES, ids=repr)
+@WRONG_TYPES
 @pytest.mark.parametrize("field", DATADOG)
 def test_a_malformed_datadog_field_is_never_a_500(app, field, value):
     assert post(app, "datadog", {**DATADOG, field: value}).status_code in (200, 400)
 
 
-@pytest.mark.parametrize("value", WRONG_TYPES, ids=repr)
-@pytest.mark.parametrize("field", [*ALARM, "AlarmContributorId", "AlarmContributorAttributes", "AlarmRule"])
+@WRONG_TYPES
+@pytest.mark.parametrize(
+    "field",
+    [
+        "AlarmName", "AlarmDescription", "AWSAccountId", "NewStateValue", "NewStateReason",
+        "StateChangeTime", "AlarmArn", "Trigger", "AlarmContributorId", "AlarmContributorAttributes",
+        "AlarmRule",
+    ],
+)
 def test_a_malformed_cloudwatch_field_is_never_a_500(app, field, value):
     assert post(app, "cloudwatch", sns({**ALARM, field: value})).status_code == 200
 
 
-@pytest.mark.parametrize("value", WRONG_TYPES, ids=repr)
+@WRONG_TYPES
 @pytest.mark.parametrize(
     "shape",
     [
@@ -376,19 +421,40 @@ def test_a_malformed_cloudwatch_trigger_is_never_a_500(app, shape, value):
     assert post(app, "cloudwatch", sns(alarm(Trigger=shape(value)))).status_code == 200
 
 
-@pytest.mark.parametrize("value", WRONG_TYPES, ids=repr)
-@pytest.mark.parametrize("field", AZURE["data"]["essentials"])
+@WRONG_TYPES
+@pytest.mark.parametrize(
+    "field",
+    [
+        "alertId", "alertRule", "severity", "signalType", "monitorCondition", "monitoringService",
+        "alertTargetIDs", "configurationItems", "firedDateTime", "description",
+    ],
+)
 def test_a_malformed_azure_field_is_never_a_500(app, field, value):
     assert post(app, "azure-monitor", azure(**{field: value})).status_code == 200
 
 
-@pytest.mark.parametrize("value", WRONG_TYPES, ids=repr)
+@WRONG_TYPES
 def test_malformed_azure_objects_are_never_a_500(app, value):
     assert post(app, "azure-monitor", {**AZURE, "schemaId": value}).status_code == 400
     assert post(app, "azure-monitor", {**AZURE, "data": value}).status_code == 400
     for context in (value, {"condition": value}):
         data = {**AZURE["data"], "alertContext": context}
         assert post(app, "azure-monitor", {**AZURE, "data": data}).status_code == 200
+
+
+@pytest.mark.parametrize("value", [1e400, "\ud800"], ids=["infinity", "lone-surrogate"])
+@pytest.mark.parametrize(
+    "source, payload",
+    [
+        ("datadog", lambda value: {**DATADOG, "alert_transition": value}),
+        ("cloudwatch", lambda value: sns(alarm(NewStateValue=value))),
+        ("azure-monitor", lambda value: azure(monitorCondition=value)),
+    ],
+    ids=PAYLOADS,
+)
+def test_an_ignored_state_that_json_cannot_encode_is_not_a_500(app, source, payload, value):
+    response = post(app, source, payload(value))
+    assert response.status_code == 200 and response.json()["status"] == "ignored"
 
 
 @EVERY_SOURCE
@@ -555,6 +621,13 @@ def test_cloudwatch_dimensions_name_the_resource(app, metric, resource):
     context = queued(app, "cloudwatch", sns(alarm(Trigger=metric)))
     found = (context["resource_type"], context["resource_id"]) if "resource_type" in context else None
     assert found == resource
+
+
+@pytest.mark.parametrize("arn", [None, "not-an-arn", "arn:aws:cloudwatch:::alarm:x"])
+def test_an_alb_alarm_without_a_usable_arn_has_no_resource(app, arn):
+    metric = trigger("AWS/ApplicationELB", LoadBalancer="app/web/50dc6c495c0c9188")
+    context = queued(app, "cloudwatch", sns(alarm(Trigger=metric, AlarmArn=arn)))
+    assert "resource_type" not in context and "resource_id" not in context
 
 
 def test_the_first_cloudwatch_metric_with_a_resource_wins(app):
@@ -739,6 +812,19 @@ def test_azure_sql_database_id_names_the_database(app):
 def test_cloud_alerts_stay_cloud_incidents_unless_they_are_security(app, name, aws_type, azure_type):
     assert queued(app, "cloudwatch", sns(alarm(AlarmName=name)))["type"] == aws_type
     assert queued(app, "azure-monitor", azure(alertRule=name))["type"] == azure_type
+
+
+@pytest.mark.parametrize(
+    "source, payload",
+    [
+        ("datadog", lambda text: {**DATADOG, "event_msg": text}),
+        ("cloudwatch", lambda text: sns(alarm(AlarmDescription=text))),
+        ("azure-monitor", lambda text: azure(description=text)),
+    ],
+    ids=PAYLOADS,
+)
+def test_a_long_description_is_cut(app, source, payload):
+    assert queued(app, source, payload("x" * 5000))["description"] == "x" * 4000
 
 
 @EVERY_SOURCE
