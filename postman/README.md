@@ -27,9 +27,12 @@ Import these files into [Postman](https://www.postman.com/) to test the DevOps A
 | `docPath` | `runbooks/k8s-oom.md` | Path for file upload tests |
 | `incidentId` | *(auto)* | Set by webhook test scripts |
 
-Every `/webhook/*` request is signed by a collection-level pre-request script. With an empty
+Every `/webhook/*` request is signed, with a timestamp, by a collection-level pre-request script. With an empty
 `webhookSecret` the requests are sent unsigned, which only an agent with no `WEBHOOK_SECRET` and
 `WEBHOOK_AUTH_DISABLED=true` accepts (local development only).
+
+Sending the Alertmanager request again within `ALERT_DEDUPE_WINDOW_SEC` (one hour by default) returns
+`duplicate`, because it is the same alert.
 
 The Slack requests are not signed. They need an agent with no `SLACK_SIGNING_SECRET` and
 `SLACK_AUTH_DISABLED=true` (local development only).

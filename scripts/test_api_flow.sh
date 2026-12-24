@@ -48,8 +48,10 @@ BODY='{
 }'
 HEADERS=(-H "Content-Type: application/json" -H "X-Org-ID: $ORG_ID")
 if [ -n "${WEBHOOK_SECRET:-}" ]; then
-  SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
-  HEADERS+=(-H "X-Webhook-Signature: $SIG")
+  # The timestamp makes every run unique: the agent answers a repeated signature "duplicate".
+  TS=$(date +%s)
+  SIG="sha256=$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
+  HEADERS+=(-H "X-Webhook-Timestamp: $TS" -H "X-Webhook-Signature: $SIG")
 fi
 RESPONSE=$(curl -sf -X POST "$BASE_URL/webhook/manual" "${HEADERS[@]}" --data-binary "$BODY")
 echo "$RESPONSE" | python3 -m json.tool
