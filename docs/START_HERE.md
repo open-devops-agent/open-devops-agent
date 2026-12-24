@@ -294,7 +294,8 @@ All GitHub Actions CI jobs are passing:
 - Unit Tests (Python 3.9, 3.10, 3.11)
 - Collector Tests
 - Tool Tests
-- Security Scan (bandit, safety)
+- Security Scan (bandit)
+- Dependency Lock (hash check, pip-audit)
 - Docker Build
 
 ---
