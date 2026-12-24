@@ -172,7 +172,7 @@ curl -H "Authorization: Bearer $API_TOKEN" -X POST http://$PUBLIC_IP:8000/orgs/a
 ## Part 5: Trigger the agent
 
 The agent accepts only signed webhooks. In the shell you send requests from, set the same secret as in
-the agent's `.env` and define a helper that signs a request body:
+the agent's `.env` and define a helper that signs a request:
 
 ```bash
 export WEBHOOK_SECRET="your-webhook-secret"
@@ -182,7 +182,9 @@ sign() {
 }
 ```
 
-A missing or wrong signature returns `401`. An agent with no `WEBHOOK_SECRET` returns `503`.
+Each request signs the current time together with the body, so sending the same body again is not treated
+as a replay. A missing or wrong signature, or a clock more than 5 minutes off, returns `401`. An agent
+with no `WEBHOOK_SECRET` returns `503`.
 
 ### Option A — Agent on same EC2 (local diagnosis)
 
@@ -194,11 +196,13 @@ BODY='{
   "node": "'"$PUBLIC_IP"'",
   "alertname": "DockerContainerRestarting"
 }'
+TS=$(date +%s)
 
 curl -X POST http://$PUBLIC_IP:8000/webhook/manual \
   -H "Content-Type: application/json" \
   -H "X-Org-ID: acme-corp" \
-  -H "X-Webhook-Signature: $(sign "$BODY")" \
+  -H "X-Webhook-Timestamp: $TS" \
+  -H "X-Webhook-Signature: $(sign "$TS.$BODY")" \
   --data-binary "$BODY"
 ```
 
@@ -225,11 +229,13 @@ BODY='{
   "description": "Docker container broken-app keeps restarting",
   "service": "broken-app"
 }'
+TS=$(date +%s)
 
 curl -X POST http://localhost:8000/webhook/manual \
   -H "Content-Type: application/json" \
   -H "X-Org-ID: acme-corp" \
-  -H "X-Webhook-Signature: $(sign "$BODY")" \
+  -H "X-Webhook-Timestamp: $TS" \
+  -H "X-Webhook-Signature: $(sign "$TS.$BODY")" \
   --data-binary "$BODY"
 ```
 
@@ -250,10 +256,12 @@ BODY=$(jq -n \
     service: "broken-app",
     raw_logs: $logs
   }')
+TS=$(date +%s)
 
 curl -X POST http://localhost:8000/webhook/manual \
   -H "Content-Type: application/json" \
-  -H "X-Webhook-Signature: $(sign "$BODY")" \
+  -H "X-Webhook-Timestamp: $TS" \
+  -H "X-Webhook-Signature: $(sign "$TS.$BODY")" \
   --data-binary "$BODY"
 ```
 
