@@ -85,9 +85,11 @@ echo ""
 echo "=== Trigger the agent (from your laptop) ==="
 echo '  export WEBHOOK_SECRET="<same value as on the agent>"'
 echo '  BODY='"'"'{"type":"server","host":"'"$(curl -s http://169.254.169.254/latest/meta-data/public-hostname 2>/dev/null || hostname)"'","description":"Docker container broken-app keeps restarting","service":"broken-app"}'"'"
-echo '  SIG="sha256=$(printf "%s" "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk "{print \$2}")"'
+echo '  TS=$(date +%s)'
+echo '  SIG="sha256=$(printf "%s" "$TS.$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk "{print \$2}")"'
 echo '  curl -X POST http://<AGENT_URL>:8000/webhook/manual \'
 echo '    -H "Content-Type: application/json" \'
 echo '    -H "X-Org-ID: acme-corp" \'
+echo '    -H "X-Webhook-Timestamp: $TS" \'
 echo '    -H "X-Webhook-Signature: $SIG" \'
 echo '    --data-binary "$BODY"'

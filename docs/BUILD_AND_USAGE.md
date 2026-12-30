@@ -298,11 +298,13 @@ BODY='{
   "pod": "test-pod",
   "description": "Test incident"
 }'
-SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
+TS=$(date +%s)
+SIG="sha256=$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
 
 curl -X POST http://localhost:8000/webhook/manual \
   -H "Content-Type: application/json" \
   -H "X-Org-ID: acme-corp" \
+  -H "X-Webhook-Timestamp: $TS" \
   -H "X-Webhook-Signature: $SIG" \
   --data-binary "$BODY"
 # Response: {"status":"queued","incident_id":"INC-..."}

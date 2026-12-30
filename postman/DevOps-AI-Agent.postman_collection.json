@@ -16,11 +16,13 @@
       "listen": "prerequest",
       "script": {
         "exec": [
-          "// Sign /webhook/* requests with HMAC-SHA256 of the body, as the agent requires.",
+          "// Sign /webhook/* requests with HMAC-SHA256 of '{timestamp}.{body}'. The timestamp lets a manual trigger be sent again right away.",
           "const secret = pm.variables.get('webhookSecret');",
           "if (secret && pm.request.url.getPath().startsWith('/webhook/')) {",
           "    const body = pm.variables.replaceIn(pm.request.body.raw);",
-          "    const signature = 'sha256=' + CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+          "    const timestamp = Math.floor(Date.now() / 1000).toString();",
+          "    const signature = 'sha256=' + CryptoJS.HmacSHA256(timestamp + '.' + body, secret).toString(CryptoJS.enc.Hex);",
+          "    pm.request.headers.upsert({ key: 'X-Webhook-Timestamp', value: timestamp });",
           "    pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: signature });",
           "}"
         ],

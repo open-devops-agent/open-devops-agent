@@ -106,6 +106,9 @@ curl -X POST http://localhost:8000/webhook/manual \
 - The two schemes cannot be mixed: a body-only signature sent with an `X-Webhook-Timestamp`
   header does not match, and so does a timestamped signature sent without the header. That is
   what stops a timestamped signature from being downgraded back to a body signature.
+- `/webhook/manual` remembers each signature for `WEBHOOK_TIMESTAMP_AGE_SEC` and answers a repeat **200**
+  `{"status": "duplicate", ...}` with no `incident_id`. A body-only signature is the same every time, so
+  sending the same body twice in that window queues one incident; a new timestamp makes it a new request.
 - Set `WEBHOOK_REQUIRE_TIMESTAMP=true` to refuse body-only signatures outright. Leave it false
   while senders that cannot send the header are still in place.
 - `/slack/action` is unaffected: it already signs `v0:{timestamp}:{body}`.
