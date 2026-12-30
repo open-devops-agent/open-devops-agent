@@ -124,7 +124,7 @@ itself:
 | `isolate_pod` | Label the pod and apply a deny-all ingress+egress `NetworkPolicy` for that label only. The pod keeps running for forensics. | Pod YAML, `describe`, logs (current and previous), events | `kubectl delete networkpolicy agent-isolate-…` and remove the label |
 | `cordon_node` | `kubectl cordon` (no drain) | Node `describe`, pods on the node | `kubectl uncordon` |
 | `disable_access_key` | AWS: key set `Inactive` and a deny policy for sessions issued before now. GCP: service account key disabled. | Key list, key last used, user policies | Set the key `Active` again and delete the deny policy, or enable the GCP key |
-| `block_ip` | Inbound deny for one IP or a small range (at most /24 or /64): AWS network ACL, GCP firewall rule, Azure NSG rule | Current ACL or rules | Delete the rule (GCP: disable it). The block expires `expires_hours` (default 24) after it is applied, and a Slack reminder is sent then. |
+| `block_ip` | Inbound deny for one IP or a small range (at most /24 or /64): AWS network ACL, GCP firewall rule, Azure NSG rule | Current ACL or rules | Delete the rule (GCP: disable it). The block expires `expires_hours` (default 24) after it is applied, and a Slack reminder is sent then (again after growing waits, for a week, if Slack does not accept it). |
 
 Every request:
 1. **Validates the target** strictly (Kubernetes names, key IDs, IP ranges). Anything that could carry

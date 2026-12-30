@@ -36,6 +36,8 @@ from services.approval_store import (
     containment_approval_ttl,
     reference_expiry,
     reference_identifier,
+    reminder_finished,
+    reminder_waits,
 )
 from services.org_context import current_org_id
 from services.pii_scrubber import scrub_value
@@ -466,17 +468,19 @@ async def remind_expired_blocks(storage, notifier, org_id: str, now: Optional[da
             expires = datetime.fromisoformat(record["expires_at"])
         except (KeyError, ValueError, TypeError):
             continue
-        if expires > now:
+        age = (now - expires).total_seconds()
+        if age < 0 or reminder_waits(record, age):
             continue
         reverse = "\n".join(record.get("reverse") or [])
-        await notifier.send_message(
+        accepted = await notifier.send_message(
             f"⏰ IP block `{record.get('action_id')}` for incident `{neutralise_backticks(record.get('incident_id'))}` expired at "
             f"{record['expires_at']}. If it was approved and is still wanted, extend it; otherwise remove it:\n"
             f"```{reverse}```"
         )
-        record["reminded"] = now.isoformat()
+        if reminder_finished(record, age, accepted):
+            record["reminded"] = now.isoformat()
         storage.put_json(key, record)
-        sent += 1
+        sent += int(accepted)
     return sent
 
 

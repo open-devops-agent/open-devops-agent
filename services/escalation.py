@@ -172,7 +172,7 @@ class EscalationService:
         labels = ["devops-ai-agent"] + [r.replace("_", "-") for r in decision.reasons]
 
         if "slack" in self.channels:
-            await self.slack.send_escalation(
+            sent = await self.slack.send_escalation(
                 incident_id=incident_id,
                 org_id=org_id,
                 summary=decision.summary,
@@ -181,7 +181,7 @@ class EscalationService:
                 duration_minutes=decision.duration_minutes,
                 priority=decision.priority,
             )
-            outcomes["channels"]["slack"] = {"sent": True}
+            outcomes["channels"]["slack"] = {"sent": sent}
 
         if "email" in self.channels:
             sent = self.email.send_escalation_ticket(

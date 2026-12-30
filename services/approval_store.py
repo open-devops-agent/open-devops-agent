@@ -106,6 +106,25 @@ def notice_summary(message: str) -> str:
     return summary
 
 
+def reminder_waits(record: dict, age: float) -> bool:
+    """Whether a reminder that failed is not due again yet; ``age`` is the time since the expiry.
+
+    Each wait doubles that age, so a webhook that stays broken gets about a dozen posts per record, not one per pass.
+    """
+    return age < 2 * record.get("failed_after", 0)
+
+
+def reminder_finished(record: dict, age: float, sent: bool) -> bool:
+    """Whether a reminder needs no further post: Slack took it, or it still fails a week after the expiry."""
+    if sent:
+        return True
+    if age >= EXPIRY_NOTICE_RETENTION_SECONDS:
+        log.error("expiry_reminder_given_up", reference=record.get("reference"), action_id=record.get("action_id"))
+        return True
+    record["failed_after"] = int(age)
+    return False
+
+
 class ApprovalExpiryNotices:
     def __init__(self, storage: Optional[StorageProvider] = None):
         self.storage = storage or factory.get_storage()
@@ -160,18 +179,19 @@ class ApprovalExpiryNotices:
                 if now - expires_at > EXPIRY_NOTICE_RETENTION_SECONDS:
                     self.storage.delete(key)
                 continue
-            if expires_at > now:
+            if expires_at > now or reminder_waits(record, now - expires_at):
                 continue
             summary = record.get("summary") or "An approval request"
-            await notifier.send_message(
+            accepted = await notifier.send_message(
                 f"⌛ This approval expired unanswered at {format_utc(expires_at)}; nothing was run.\n"
                 f"{summary}\n"
                 "Ask the agent to request it again if it is still needed.",
                 severity="warning",
             )
-            record["reminded_at"] = int(now)
+            if reminder_finished(record, now - expires_at, accepted):
+                record["reminded_at"] = int(now)
             self.storage.put_json(key, record)
-            sent += 1
+            sent += int(accepted)
         return sent
 
 

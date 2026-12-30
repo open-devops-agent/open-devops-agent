@@ -98,6 +98,8 @@ Escalation details are stored in the audit entry:
 }
 ```
 
+`"sent": false` for `slack` means that Slack did not accept the message or `SLACK_WEBHOOK_URL` is not set.
+
 Query via: `GET /audit?org_id=acme-corp`
 
 ## Testing escalation
