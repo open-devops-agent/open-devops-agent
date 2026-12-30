@@ -7,6 +7,7 @@ import json
 import os
 import time
 from typing import Optional
+from urllib.parse import unquote
 
 import httpx
 import structlog
@@ -118,6 +119,7 @@ class SlackNotifier:
         requires_approval: bool = False,
         approval_command: Optional[str] = None,
         incident_id: Optional[str] = None,
+        postmortem_url: Optional[str] = None,
     ) -> bool:
         """Post to Slack; True only when Slack accepted the message."""
         if not self._webhook_url():
@@ -146,6 +148,13 @@ class SlackNotifier:
                 "text": mrkdwn_text(section),
             },
         ]
+
+        if postmortem_url:
+            link = f"<{slack_escape(postmortem_url)}|Postmortem>"
+            address = unquote(postmortem_url)
+            # Left out when its ids hold what scrub_text redacts, or when Slack would refuse the length.
+            if scrub_text(address) == address and len(link) <= SLACK_TEXT_LIMIT:
+                blocks.append({"type": "section", "text": mrkdwn_text(link)})
 
         shown_command = scrub_text(approval_command) if approval_command else ""
         # Buttons only for a command the approver can read in full (GHSA-6ghq-cqfg-6mf3),
@@ -252,7 +261,9 @@ class SlackNotifier:
             incident_id=incident_id,
         )
 
-    async def send_resolution(self, incident_id: str, result: dict) -> bool:
+    async def send_resolution(
+        self, incident_id: str, result: dict, postmortem_url: Optional[str] = None
+    ) -> bool:
         resolved = result.get("resolved", False)
         actions = result.get("actions", [])
         diagnosis = result.get("diagnosis", "")
@@ -278,6 +289,7 @@ class SlackNotifier:
             message,
             severity="info" if resolved else "warning",
             resolved=resolved,
+            postmortem_url=postmortem_url,
         )
 
     async def send_error(self, incident_id: str, error: str) -> bool:

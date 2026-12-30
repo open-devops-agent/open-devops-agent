@@ -40,7 +40,8 @@ Use individual tools (get_k8s_context, get_github_logs, run_kubectl, etc.) to ga
 context and apply safe remediations. Use enqueue_incident to queue work for the
 background worker, or diagnose_incident to run the full Claude agent loop with your org's API key.
 
-Org runbooks: list_org_docs / get_org_doc. Audit history: get_incident_audit. Active containment: list_containment.
+Org runbooks: list_org_docs / get_org_doc. Audit history: get_incident_audit.
+Postmortem and runbook of an incident: get_incident_docs. Active containment: list_containment.
 """
 
 

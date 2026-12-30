@@ -330,6 +330,8 @@ Base URL: `http://localhost:8000` (or your deployed agent).
 | `GET` | `/health` | Agent and queue worker status |
 | `GET` | `/audit?org_id=` | Org-scoped incident audit history |
 | `GET` | `/orgs/{org}/containment` | Containment requests with their reverse commands (`?status=applied` = active) |
+| `GET` | `/orgs/{org}/incidents/{incident_id}/docs` | List an incident's postmortem, runbook and KB article |
+| `GET` | `/orgs/{org}/incidents/{incident_id}/docs/{name}` | Read one of them as markdown |
 | `POST` | `/orgs/{org}/docs` | Upload runbooks/policies (JSON) |
 | `GET` | `/orgs/{org}/docs` | List org documentation |
 | `POST` | `/webhook/manual` | Manually queue an incident |
