@@ -522,7 +522,7 @@ All actions logged:
 2. **Test** - pytest on Python 3.9, 3.10, 3.11
 3. **Collector Tests** - Test all collectors
 4. **Tool Tests** - Test all tools
-5. **Security Scan** - bandit, safety
+5. **Security Scan** - bandit
 6. **Docker Build** - Verify container builds
 7. **Documentation** - Check docs validity
 
