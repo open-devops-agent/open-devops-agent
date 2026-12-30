@@ -181,8 +181,8 @@ What the list does not know:
   list, so check `status=failed` too.
 - **Requests from version 1.6.5 or older.** Their records stay `pending_approval` even if the change was
   applied, so check `status=pending_approval` too.
-- **Old records.** Records are deleted by the month of the request, even if the change is still in place. A
-  record can go up to a month before it is `AUDIT_RETENTION_DAYS` old (default 90, `0` keeps them).
+- **Old records.** Records are deleted by the month of the request, even if the change is still in place:
+  a whole month at a time, once its last day is over `AUDIT_RETENTION_DAYS` old (default 90, `0` keeps them).
 - **Redacted values.** Redaction replaces AWS `AKIA…` key IDs and email addresses, such as GCP service
   account emails, also inside the reverse command. A reverse command that contains a `[REDACTED_…]`
   placeholder is incomplete: fill in the value before you run it. The agent's Slack messages and incident
