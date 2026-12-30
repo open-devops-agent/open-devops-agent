@@ -315,6 +315,11 @@ def test_datadog_has_no_query_token(app):
         ("/webhook/cloudwatch?token=s3cret&org_id=acme", "/webhook/cloudwatch?token=***&org_id=acme"),
         ("/webhook/azure-monitor?org_id=a&token=s3cret", "/webhook/azure-monitor?org_id=a&token=***"),
         ("/webhook/azure-monitor?%74oken=s3cret&token=s3cret", "/webhook/azure-monitor?%74oken=***&token=***"),
+        # Not accepted as auth, but a misconfigured sender's secret still stays out of the log.
+        ("/webhook/cloudwatch?TOKEN=s3cret", "/webhook/cloudwatch?TOKEN=***"),
+        ("/webhook/cloudwatch?Token=s3cret&org_id=acme", "/webhook/cloudwatch?Token=***&org_id=acme"),
+        ("/webhook/azure-monitor?+token=s3cret", "/webhook/azure-monitor?+token=***"),
+        ("/webhook/azure-monitor?tokens=kept", "/webhook/azure-monitor?tokens=kept"),
         ("/audit?tokens=5&x=token", "/audit?tokens=5&x=token"),
         ("/health", "/health"),
     ],

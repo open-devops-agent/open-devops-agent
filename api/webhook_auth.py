@@ -262,7 +262,9 @@ def _hide_query_token(path: str) -> str:
     parameters = []
     for parameter in query.split("&"):
         name = parameter.partition("=")[0]
-        parameters.append(f"{name}=***" if unquote_plus(name) == "token" else parameter)
+        # Any spelling of the name: a sender with "TOKEN=" is refused, but its secret must still not be logged.
+        hidden = unquote_plus(name).strip().lower() == "token"
+        parameters.append(f"{name}=***" if hidden else parameter)
     return route + mark + "&".join(parameters)
 
 
