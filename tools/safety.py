@@ -2,7 +2,14 @@
 Safety controls — emergency stop and configurable approval requirements.
 """
 import os
-from typing import Optional
+from typing import List, Optional
+
+import structlog
+
+from services.emergency_stop import EmergencyStop
+from services.org_context import current_org_id
+
+log = structlog.get_logger()
 
 # Maps REQUIRE_APPROVAL_FOR action names to command substrings (lowercase).
 APPROVAL_ACTION_PATTERNS = {
@@ -65,8 +72,22 @@ MUTATING_AGENT_TOOLS = {
 }
 
 
+def active_emergency_stops(org_id: Optional[str]) -> List[dict]:
+    """Every stop that holds for the org (None: for the whole platform), the environment's first."""
+    stops = []
+    if os.getenv("AGENT_EMERGENCY_STOP", "false").lower() == "true":
+        stops.append({"scope": "environment", "reason": "AGENT_EMERGENCY_STOP is set"})
+    try:
+        stops += EmergencyStop().active(org_id)
+    except Exception as exc:  # fail closed: a stop may be on that this process cannot see
+        log.error("emergency_stop_unreadable", org_id=org_id, error=str(exc))
+        stops.append({"scope": "unknown", "reason": "The stored emergency stop could not be read"})
+    return stops
+
+
 def is_emergency_stop_active() -> bool:
-    return os.getenv("AGENT_EMERGENCY_STOP", "false").lower() == "true"
+    """Whether a stop holds for the org whose work is running."""
+    return bool(active_emergency_stops(current_org_id()))
 
 
 def get_require_approval_actions() -> set[str]:
@@ -98,7 +119,7 @@ def emergency_stop_block(message: str = "Agent emergency stop is active. Mutatin
 
 
 def check_emergency_stop_for_tool(tool_name: str) -> Optional[dict]:
-    if is_emergency_stop_active() and tool_name in MUTATING_AGENT_TOOLS:
+    if tool_name in MUTATING_AGENT_TOOLS and is_emergency_stop_active():
         return emergency_stop_block(
             f"Agent emergency stop is active. Tool `{tool_name}` is disabled."
         )

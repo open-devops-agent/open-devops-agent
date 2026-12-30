@@ -579,7 +579,7 @@ GITHUB_TOKEN=ghp_...
 
 # Safety Settings (IMPORTANT - read SECURITY_POLICY.md)
 AUTO_APPLY=false  # Keep false - requires approval for all actions
-AGENT_EMERGENCY_STOP=false  # Set true to disable agent
+AGENT_EMERGENCY_STOP=false  # true blocks every change until a redeploy; POST /emergency-stop needs none
 ENABLE_SECURITY_SCANNING=true
 ENABLE_COMPLIANCE_CHECKS=true
 ```
@@ -643,6 +643,8 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://localhost:8000/audit?org_id=a
 | `GET` | `/health` | Liveness probe (`{"status": "ok"}`, no token) |
 | `GET` | `/status` | Version, queue worker, emergency stop (viewer token) |
 | `GET` | `/audit?org_id=` | Org-scoped incident audit log |
+| `POST` / `DELETE` | `/emergency-stop` | Stop or resume the agent for every org, without a restart (platform admin) |
+| `POST` / `DELETE` | `/orgs/{org}/emergency-stop` | Stop or resume it for one org |
 | `PUT` | `/orgs/{org}/config` | Store org-owned API keys (BYOK) |
 | `PATCH` | `/orgs/{org}/config` | Rotate individual keys ([rotation guide](https://github.com/open-devops-agent/open-devops-agent/blob/main/docs/CREDENTIAL_ROTATION.md)) |
 | `DELETE` | `/orgs/{org}/config` | Revoke all or `?keys=` selected credentials |

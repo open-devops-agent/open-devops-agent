@@ -14,12 +14,14 @@ All incident data is **org-scoped** and stored in cloud object storage (S3, MinI
 | `/status` | `Authorization: Bearer <token>` with viewer role or above, the same as `/audit` |
 | `/metrics` | None, or `Authorization: Bearer <METRICS_TOKEN>` when `METRICS_TOKEN` is set |
 | `/audit`, `/orgs/{org_id}/config*`, `/orgs/{org_id}/containment`, `/orgs/{org_id}/docs*` | `Authorization: Bearer <token>`: `API_ADMIN_TOKEN` (any org) or the org's own token from `API_ORG_TOKENS`. See [Management API tokens](#management-api-tokens) |
+| `/emergency-stop` | `Authorization: Bearer <API_ADMIN_TOKEN>`; an org's token gets **403** |
+| `/orgs/{org_id}/emergency-stop` | The same as `/orgs/{org_id}/config`, with the admin role |
 | `/webhook/github` | `X-Hub-Signature-256` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/manual` | `X-Hub-Signature-256` **or** `X-Webhook-Signature` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/alertmanager`, `/webhook/grafana` | HMAC signature as above, **or** `Authorization: Bearer <WEBHOOK_SECRET>` (Alertmanager and Grafana cannot sign bodies) |
 | `/webhook/datadog` | The same as Alertmanager and Grafana |
 | `/webhook/cloudwatch`, `/webhook/azure-monitor` | The same, **or** `?token=<WEBHOOK_SECRET>` in the URL (SNS and Azure action groups cannot send headers). CloudWatch messages must also carry a valid SNS signature |
-| `/slack/action` | `X-Slack-Signature` + `X-Slack-Request-Timestamp` keyed with `SLACK_SIGNING_SECRET` (configured in Slack app settings; required, **503** if unset) |
+| `/slack/action`, `/slack/command` | `X-Slack-Signature` + `X-Slack-Request-Timestamp` keyed with `SLACK_SIGNING_SECRET` (configured in Slack app settings; required, **503** if unset) |
 
 ### Management API tokens
 
@@ -239,11 +241,63 @@ is the org's: its `value`, its `source` (`platform` or `org`) and the `ceiling` 
   "auto_apply": "false",
   "auto_apply_effective": {"value": false, "source": "platform", "ceiling": false},
   "emergency_stop": false,
+  "emergency_stops": [],
   "storage_provider": "memory",
   "org_id": "acme-corp",
   "queue_worker": true
 }
 ```
+
+`emergency_stops` lists every stop that holds for the org: see [Emergency stop](#emergency-stop).
+
+---
+
+### Emergency stop
+
+While a stop holds, the agent still diagnoses incidents but changes nothing: mutating tools and approved
+actions are refused. A pending approval stays open and can be used after the resume, until it expires.
+
+| Stop | Scope | Switched with |
+|---|---|---|
+| `environment` | every org | `AGENT_EMERGENCY_STOP=true`; only a redeploy lifts it |
+| `global` | every org | `POST` and `DELETE /emergency-stop` (platform admin) |
+| `org` | one org | `POST` and `DELETE /orgs/{org_id}/emergency-stop` (org admin), or `/deagent` in [Slack](#post-slackcommand) |
+
+The agent is stopped for an org while any of them holds. The state is kept in shared storage, so every worker
+sees it at once and it survives a restart; with `STORAGE_PROVIDER=memory` it lives and dies with the process.
+If it cannot be read, the agent counts as stopped (`"scope": "unknown"`).
+
+```bash
+curl -X POST http://localhost:8000/orgs/acme-corp/emergency-stop \
+  -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"reason": "wrong rollbacks in prod"}'
+```
+
+`reason` is required (1 to 500 characters).
+
+**Response 200:**
+
+```json
+{
+  "status": "stopped",
+  "org_id": "acme-corp",
+  "emergency_stop": true,
+  "emergency_stops": [
+    {
+      "scope": "org",
+      "reason": "wrong rollbacks in prod",
+      "stopped_by": "api:admin:5e0f9a1c2b3d",
+      "stopped_at": "2026-06-17T12:00:00+00:00"
+    }
+  ]
+}
+```
+
+`DELETE` answers with `status` `resumed`, or `not_stopped` when there was nothing to lift. `emergency_stop` stays
+`true` while another stop still holds. `org_id` is `null` for the global stop.
+
+Every stop and resume is written to the org's `/audit` (`event` is `emergency_stop_stopped` or
+`emergency_stop_resumed`) and announced in its Slack channel. A global one goes to those of `ORG_ID`.
 
 ---
 
@@ -796,6 +850,17 @@ Only processes `workflow_run` events where `conclusion` is `failure`.
 ```
 
 **Response 401:** Invalid webhook signature.
+
+---
+
+### `POST /slack/command`
+
+The slash command `/deagent stop [reason]` and `/deagent resume` switches the [emergency stop](#emergency-stop) of
+one org. Create the command in your Slack app with the Request URL `https://<host>/slack/command?org_id=<org>`;
+without `org_id` it is for `ORG_ID`. Requests are verified like those of `/slack/action`.
+
+Only users listed in `SLACK_APPROVER_IDS` can use it. Without that list nobody can, because any member of the
+workspace could type the command. The reply is visible only to them; the channel gets the announcement.
 
 ---
 

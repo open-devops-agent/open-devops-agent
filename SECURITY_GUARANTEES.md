@@ -497,11 +497,16 @@ These findings do not establish SOC 2 Type II, ISO 27001, CIS, NIST CSF, GDPR, P
 
 **2. Emergency Stop:**
 ```bash
-# Set in the environment used to start the agent service
+# At runtime, for every org (platform admin). For one org: /orgs/{org}/emergency-stop, or /deagent stop in Slack
+curl -X POST https://agent.company.com/emergency-stop \
+  -H "Authorization: Bearer $API_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d '{"reason": "wrong rollbacks in prod"}'
+
+# Or a hard stop, set in the environment used to start the agent service
 export AGENT_EMERGENCY_STOP=true
 ```
 
-The safety helper reads `AGENT_EMERGENCY_STOP` from the agent process environment ([flag reader](tools/safety.py#L63)). When active, the agent blocks tool names listed in `MUTATING_AGENT_TOOLS` before dispatch ([tool gate](tools/safety.py#L95), [agent dispatch](agent/core.py#L1427)). `GET /status` (viewer token) reports the current flag as `emergency_stop` ([status handler](api/server.py)).
+The safety helper reads `AGENT_EMERGENCY_STOP` from the agent process environment and the runtime stops from shared storage; a stored state that cannot be read counts as a stop ([flag reader](tools/safety.py)). When active, the agent blocks tool names listed in `MUTATING_AGENT_TOOLS` before dispatch ([tool gate](tools/safety.py), [agent dispatch](agent/core.py#L1427)). `GET /status` (viewer token) reports the current state as `emergency_stop`, with who stopped it, when and why ([status handler](api/server.py)).
 
 **3. Investigation:**
 ```bash
@@ -640,7 +645,7 @@ jq '.timestamp > "2026-06-12T12:00:00Z"' audit.log
 - Review: `docs/DEVSECOPS_GUIDE.md`
 
 **Security Incident?**
-- Emergency stop: set `AGENT_EMERGENCY_STOP=true` in the environment used to start the agent service ([flag reader](tools/safety.py#L63)); check `emergency_stop` in `GET /status` (viewer token) ([status handler](api/server.py)).
+- Emergency stop: `POST /emergency-stop`, or set `AGENT_EMERGENCY_STOP=true` in the environment used to start the agent service ([flag reader](tools/safety.py)); check `emergency_stop` in `GET /status` (viewer token) ([status handler](api/server.py)).
 - Email: security@company.com
 - Review audit logs immediately
 

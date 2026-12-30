@@ -229,7 +229,7 @@ scrape_configs:
 | `devops_agent_fix_verification_total` | counter | `status` (`verified`/`failed`/`unstable`) |
 | `devops_agent_http_requests_total` | counter | `route` (template, e.g. `/orgs/{org_id}/docs`), `method`, `status` |
 | `devops_agent_threat_findings_total` | counter | `technique` (MITRE ATT&CK ID), `severity` |
-| `devops_agent_emergency_stop` | gauge | none (1 while active) |
+| `devops_agent_emergency_stop` | gauge | none (1 while the whole platform is stopped; the stop of one org is not counted) |
 
 Labels are kept low-cardinality: there are no incident IDs, orgs, repos or hosts, and unknown incident
 types, sources and tool names are reported as `other`.

@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import uuid4
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Annotated, Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 import structlog
@@ -29,11 +29,11 @@ from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 
 from agent.core import DevOpsAgent
 from agent.classifier import classify_issue
-from api.api_auth import api_auth_disabled, require_org_access
+from api.api_auth import api_auth_disabled, require_org_access, require_platform_admin
 from api.ip_allowlist import allowlist_enabled, client_ip_from_headers, ip_allowed
 from api.rate_limit import check_rate_limit
 from api.webhook_auth import (
@@ -80,6 +80,7 @@ from services.incident_store import IncidentStore
 from storage.memory_storage import MemoryStorage
 from tools.documentation_generator import render_incident_docs
 from services.org_docs import OrgDocs
+from services.emergency_stop import EmergencyStop
 from services.escalation import EscalationDecision, EscalationService, parse_queue_timestamp
 from services.org_config import CredentialValidationError, OrgConfig, org_auto_apply
 from services.org_context import org_agent_credentials, org_credentials
@@ -92,8 +93,8 @@ from tools.containment import (
     record_containment_outcome,
     remind_expired_blocks,
 )
-from tools.notify import SlackNotifier
-from tools.safety import is_emergency_stop_active
+from tools.notify import SlackNotifier, neutralise_backticks
+from tools.safety import active_emergency_stops
 
 load_dotenv()
 
@@ -701,7 +702,7 @@ async def _security_and_metrics(request: Request, call_next):
 
 
 def _refresh_metric_gauges() -> None:
-    metrics.EMERGENCY_STOP.set(1 if is_emergency_stop_active() else 0)
+    metrics.EMERGENCY_STOP.set(1 if active_emergency_stops(None) else 0)
     try:
         depth = {QUEUE_PENDING: 0, QUEUE_PROCESSING: 0}
         for org in incident_queue.list_pending_org_ids():
@@ -739,12 +740,14 @@ async def status(org_id: Optional[str] = None, authorization: Optional[str] = He
     """Runtime status for operators (viewer token, like /audit): what /health used to show."""
     org = org_id or os.getenv("ORG_ID", "default")
     require_org_access(org, authorization, min_role="viewer")
+    stops = active_emergency_stops(org)
     return {
         "status": "ok",
         "version": app.version,
         "auto_apply": os.getenv("AUTO_APPLY", "false"),
         "auto_apply_effective": _org_auto_apply(org),
-        "emergency_stop": is_emergency_stop_active(),
+        "emergency_stop": bool(stops),
+        "emergency_stops": stops,
         "storage_provider": os.getenv("STORAGE_PROVIDER", "memory"),
         "org_id": org,
         "queue_worker": _queue_running,
@@ -780,6 +783,98 @@ def _credential_actor(authorization: Optional[str], role: str) -> str:
     if not token:
         return f"api:{role}:unauthenticated"
     return f"api:{role}:{hashlib.sha256(token.encode()).hexdigest()[:12]}"
+
+
+class EmergencyStopBody(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+def _switch_emergency_stop(
+    background_tasks: BackgroundTasks, org_id: Optional[str], actor: str, reason: Optional[str] = None
+) -> dict:
+    """Stop (with a reason) or resume one org, or the platform (``org_id=None``); audited and announced.
+
+    A platform-wide switch is recorded and announced under ``ORG_ID``, the operator's own org.
+    """
+    if reason:
+        reason = EmergencyStop().stop(org_id, reason, actor)["reason"]
+        status = "stopped"
+    else:
+        status = "resumed" if EmergencyStop().resume(org_id) else "not_stopped"
+    home = org_id or os.getenv("ORG_ID", "default")
+    if status != "not_stopped":
+        now = datetime.now(timezone.utc)
+        entry = {
+            "id": f"STOP-{now.strftime('%Y%m%d%H%M%S')}-{uuid4().hex[:6]}",
+            "event": f"emergency_stop_{status}",
+            "org_id": home,
+            "scope": "org" if org_id else "global",
+            "actor": actor,
+            "reason": reason,
+            "timestamp": now.isoformat(),
+        }
+        log.warning(entry["event"], org_id=home, scope=entry["scope"], actor=actor, reason=reason)
+        try:
+            incident_store.save_audit(home, entry["id"], entry)
+        except Exception as exc:  # the switch itself is already in force
+            log.error("emergency_stop_audit_failed", org_id=home, error=str(exc))
+        background_tasks.add_task(_announce_emergency_stop, home, entry)
+    stops = active_emergency_stops(org_id)
+    return {"status": status, "org_id": org_id, "emergency_stop": bool(stops), "emergency_stops": stops}
+
+
+async def _announce_emergency_stop(org_id: str, entry: dict) -> None:
+    where = f"`{neutralise_backticks(org_id)}`" if entry["scope"] == "org" else "every organization"
+    actor = neutralise_backticks(entry["actor"])
+    if entry["reason"]:
+        text = (
+            f"🛑 *Emergency stop on* for {where}, by `{actor}`:\n{neutralise_backticks(entry['reason'])}\n\n"
+            "The agent changes nothing, approved actions included, until it is resumed."
+        )
+    else:
+        text = f"▶️ *Emergency stop lifted* for {where}, by `{actor}`."
+    try:
+        with org_credentials(org_id):
+            await notifier.send_message(text, severity="critical" if entry["reason"] else "info")
+    except Exception as exc:
+        log.error("emergency_stop_announcement_failed", org_id=org_id, error=str(exc))
+
+
+@app.post("/emergency-stop")
+async def stop_platform(
+    body: EmergencyStopBody, background_tasks: BackgroundTasks, authorization: Optional[str] = Header(None)
+):
+    """Stop the agent for every org, without a restart."""
+    role = require_platform_admin(authorization)
+    return _switch_emergency_stop(background_tasks, None, _credential_actor(authorization, role), body.reason)
+
+
+@app.delete("/emergency-stop")
+async def resume_platform(background_tasks: BackgroundTasks, authorization: Optional[str] = Header(None)):
+    """Lift the global stop. An org's own stop and AGENT_EMERGENCY_STOP stay in force."""
+    role = require_platform_admin(authorization)
+    return _switch_emergency_stop(background_tasks, None, _credential_actor(authorization, role))
+
+
+@app.post("/orgs/{org_id}/emergency-stop")
+async def stop_org(
+    org_id: str,
+    body: EmergencyStopBody,
+    background_tasks: BackgroundTasks,
+    authorization: Optional[str] = Header(None),
+):
+    """Stop the agent for one org."""
+    role = require_org_access(org_id, authorization, min_role="admin")
+    return _switch_emergency_stop(background_tasks, org_id, _credential_actor(authorization, role), body.reason)
+
+
+@app.delete("/orgs/{org_id}/emergency-stop")
+async def resume_org(
+    org_id: str, background_tasks: BackgroundTasks, authorization: Optional[str] = Header(None)
+):
+    """Lift the org's own stop. A global stop and AGENT_EMERGENCY_STOP stay in force."""
+    role = require_org_access(org_id, authorization, min_role="admin")
+    return _switch_emergency_stop(background_tasks, org_id, _credential_actor(authorization, role))
 
 
 def _save_credentials(op, org_id: str, credentials, authorization: Optional[str]) -> dict:
@@ -1585,21 +1680,19 @@ async def slack_action(
     return response
 
 
-async def _handle_slack_action(
-    request: Request,
-    background_tasks: BackgroundTasks,
-    x_slack_signature: str = Header(None, alias="X-Slack-Signature"),
-    x_slack_request_timestamp: str = Header(None, alias="X-Slack-Request-Timestamp"),
-):
-    body = await request.body()
-    # An org with its own Slack app signs with its own secret; the platform secret
-    # is not accepted for its approvals (#61).
-    claimed_org = _slack_claimed_org(body)
+def _require_slack_signature(
+    body: bytes, claimed_org: Optional[str], timestamp: Optional[str], signature: Optional[str]
+) -> None:
+    """Refuse a request that Slack did not sign.
+
+    An org with its own Slack app signs with its own secret; the platform secret
+    is not accepted for that org (#61).
+    """
     org_signing_secret = _org_secret(claimed_org, "SLACK_SIGNING_SECRET") if claimed_org else ""
     signing_secret = org_signing_secret or get_slack_signing_secret()
     if signing_secret:
         if not verify_slack_signature(
-            body, x_slack_request_timestamp, x_slack_signature, signing_secret=signing_secret
+            body, timestamp, signature, signing_secret=signing_secret
         ):
             raise HTTPException(status_code=401, detail="Invalid Slack signature")
     elif not slack_auth_disabled():
@@ -1611,6 +1704,16 @@ async def _handle_slack_action(
                 "(or SLACK_AUTH_DISABLED=true for local development)."
             ),
         )
+
+
+async def _handle_slack_action(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_slack_signature: str = Header(None, alias="X-Slack-Signature"),
+    x_slack_request_timestamp: str = Header(None, alias="X-Slack-Request-Timestamp"),
+):
+    body = await request.body()
+    _require_slack_signature(body, _slack_claimed_org(body), x_slack_request_timestamp, x_slack_signature)
 
     from urllib.parse import parse_qs
     form = parse_qs(body.decode())
@@ -1755,6 +1858,45 @@ async def _handle_slack_action(
         return JSONResponse({"text": text + warning})
 
     return JSONResponse({"text": "Unknown action"})
+
+
+@app.post("/slack/command")
+async def slack_command(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    org_id: Optional[str] = None,
+    x_slack_signature: str = Header(None, alias="X-Slack-Signature"),
+    x_slack_request_timestamp: str = Header(None, alias="X-Slack-Request-Timestamp"),
+):
+    """``/deagent stop [reason]`` and ``/deagent resume`` for one org: ``?org_id=`` of the Request URL, or ORG_ID."""
+    body = await request.body()
+    org = org_id or os.getenv("ORG_ID", "default")
+    _require_slack_signature(body, org, x_slack_request_timestamp, x_slack_signature)
+
+    from urllib.parse import parse_qs
+    form = parse_qs(body.decode())
+    user_id = form.get("user_id", [""])[0]
+    verb, _, reason = form.get("text", [""])[0].strip().partition(" ")
+    verb = verb.lower()
+    if verb not in ("stop", "resume"):
+        text = "Usage: `/deagent stop [reason]` or `/deagent resume`"
+    # Any member of the workspace can type a command, so no allowlist means nobody, unlike for a button.
+    elif user_id not in _slack_approvers(org):
+        log.warning("slack_command_refused", org_id=org, slack_user_id=user_id, verb=verb)
+        text = "⛔ Only someone listed in SLACK_APPROVER_IDS can do this; nothing was changed."
+    else:
+        why = (reason.strip()[:500] or "No reason given") if verb == "stop" else None
+        result = _switch_emergency_stop(background_tasks, org, f"slack:{user_id}", why)
+        if verb == "stop":
+            text = f"🛑 The agent is stopped for `{_slack_literal(org)}`."
+        elif result["status"] == "resumed":
+            text = f"▶️ The emergency stop of `{_slack_literal(org)}` is lifted."
+        else:
+            text = f"`{_slack_literal(org)}` has no emergency stop of its own."
+        if verb == "resume" and result["emergency_stop"]:
+            scopes = ", ".join(stop["scope"] for stop in result["emergency_stops"])
+            text += f" ⚠️ The agent is still stopped: {scopes}."
+    return JSONResponse({"response_type": "ephemeral", "text": text})
 
 
 def _slack_message(payload: dict) -> Optional[Tuple[str, str]]:
