@@ -2,6 +2,7 @@
 Slack Notifier
 Sends rich incident summaries and interactive approval buttons to Slack.
 """
+import base64
 import json
 import os
 import time
@@ -44,6 +45,13 @@ BACKTICK_NOTE = (
     "reads must be exactly what a button runs."
 )
 
+# Shown in place of the buttons when the command is readable but their value would be too long.
+VALUE_TOO_LONG_NOTE = (
+    "🔒 This command is shown in full above, but together with its organisation and incident "
+    "IDs it is too long for a Slack button to carry, so it cannot be approved from Slack. "
+    "Check it and run it yourself, or ask for a shorter version."
+)
+
 
 def _clip(text, limit: int) -> str:
     """Redact first, then shorten: a cut can split a secret so that no pattern matches it."""
@@ -51,6 +59,7 @@ def _clip(text, limit: int) -> str:
 
 
 SLACK_TEXT_LIMIT = 3000  # Slack rejects a longer text object
+SLACK_VALUE_LIMIT = 2000  # Slack rejects a longer button value
 PENDING_COMMAND = "*Pending command:*\n```"
 PENDING_REDACTED = "*Pending command (redacted):*\n```"
 # Notes on cut text ({} is the number of characters cut); the first is clip_output's marker.
@@ -146,11 +155,19 @@ class SlackNotifier:
         shown = neutralise_backticks(shown_command)
         room = SLACK_TEXT_LIMIT - len(header)
         fits = len(slack_escape(shown)) + len("```") <= room
-        approvable = readable and "`" not in shown_command and fits
+        approvable = requires_approval and readable and "`" not in shown_command and fits
+        if approvable:
+            value = json.dumps(
+                {
+                    "org_id": current_org_id(),
+                    "incident_id": incident_id or "PENDING",
+                    "command": base64.b64encode(approval_command.encode()).decode(),
+                }
+            )
+            # The finished value is measured: neither id has a length bound.
+            approvable = len(value) <= SLACK_VALUE_LIMIT
         if requires_approval and approval_command:
             if approvable:
-                import base64
-                encoded = base64.b64encode(approval_command.encode()).decode()
                 blocks.append({
                     "type": "actions",
                     "elements": [
@@ -159,26 +176,14 @@ class SlackNotifier:
                             "text": {"type": "plain_text", "text": "✅ Approve & Execute"},
                             "style": "primary",
                             "action_id": "approve_action",
-                            "value": json.dumps(
-                                {
-                                    "org_id": current_org_id(),
-                                    "incident_id": incident_id or "PENDING",
-                                    "command": encoded,
-                                }
-                            ),
+                            "value": value,
                         },
                         {
                             "type": "button",
                             "text": {"type": "plain_text", "text": "❌ Reject"},
                             "style": "danger",
                             "action_id": "reject_action",
-                            "value": json.dumps(
-                                {
-                                    "org_id": current_org_id(),
-                                    "incident_id": incident_id or "PENDING",
-                                    "command": encoded,
-                                }
-                            ),
+                            "value": value,
                         },
                     ],
                 })
@@ -194,6 +199,9 @@ class SlackNotifier:
             elif "`" in shown_command:
                 log.warning("approval_buttons_withheld", reason="command_contains_backtick")
                 blocks.append({"type": "context", "elements": [mrkdwn_text(BACKTICK_NOTE)]})
+            elif fits and not approvable:
+                log.warning("approval_buttons_withheld", reason="button_value_too_long")
+                blocks.append({"type": "context", "elements": [mrkdwn_text(VALUE_TOO_LONG_NOTE)]})
             expires_at = reference_expiry(approval_command)
             # Only a request that can be answered is promised a notice when it expires.
             if approvable and expires_at is not None:
@@ -212,12 +220,16 @@ class SlackNotifier:
 
         async with httpx.AsyncClient(timeout=10) as client:
             try:
-                await client.post(self._webhook_url(), json=payload)
+                response = await client.post(self._webhook_url(), json=payload)
             except Exception as e:
                 log.error("Slack notification failed", error=str(e))
                 return
+        if not response.is_success:
+            # Not raise_for_status(): its message contains the webhook URL, which lets anyone post.
+            log.error("Slack notification failed", status_code=response.status_code)
+            return
 
-        if requires_approval and approvable and reference_expiry(approval_command) is not None:
+        if approvable and reference_expiry(approval_command) is not None:
             try:
                 ApprovalExpiryNotices().track(approval_command, message)
             except Exception as e:

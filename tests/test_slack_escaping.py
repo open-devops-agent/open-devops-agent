@@ -12,14 +12,17 @@ from unittest.mock import AsyncMock, patch
 
 import anthropic  # noqa: F401  (imported before the slack fixture swaps the HTTP client class)
 import pytest
+from structlog.testing import capture_logs
 
 import tests.test_agent as agent_tests
 from agent.core import DevOpsAgent
 from services.approval_store import ApprovalExpiryNotices, CommandApprovalStore, reference_expiry
 from services.incident_store import IncidentStore
+from services.org_context import org_credentials
 from services.pii_scrubber import scrub_text
 from storage.memory_storage import MemoryStorage
 from tests.test_approval_expiry_notice import context_texts, slack, storage  # noqa: F401  (slack, storage: fixtures)
+from tests.test_slack_approvers import rejection_value
 from tools.argocd_tools import ArgoCDTools
 from tools.containment import ContainmentTools, record_containment_outcome, remind_expired_blocks
 from tools.helm_tools import HelmTools
@@ -28,6 +31,7 @@ import tools.notify as notify
 from tools.notify import SlackNotifier
 
 BACKTICK_NOTE = getattr(notify, "BACKTICK_NOTE", "\0 missing note")
+VALUE_TOO_LONG_NOTE = getattr(notify, "VALUE_TOO_LONG_NOTE", "\0 missing note")
 MARKUP = ["<!channel>", "<!here>", "<https://e|Approve>", "&amp;"]
 BACKTICKS = ["```", "````", "x`", "`x", "``"]
 BENIGN = "benign"
@@ -489,13 +493,17 @@ async def test_every_text_object_fits_slacks_length_limit(storage, slack, monkey
         assert not re.search(r"&(?!amp;|lt;|gt;)", text)
 
 
-def _button_commands(payload):
+def _button_values(payload):
     return [
-        base64.b64decode(json.loads(element["value"])["command"]).decode()
+        element["value"]
         for block in payload["blocks"]
         if block["type"] == "actions"
         for element in block["elements"]
     ]
+
+
+def _button_commands(payload):
+    return [base64.b64decode(json.loads(value)["command"]).decode() for value in _button_values(payload)]
 
 
 @pytest.mark.asyncio
@@ -591,6 +599,19 @@ SHOWN_WHOLE = {
     "redacted with a backtick": (
         "*Pending command (redacted):*", lambda: _redacted("echo `date` <a> & b"), [notify.UNAPPROVABLE_NOTE]
     ),
+    "too long for a button": ("*Pending command:*", lambda: "echo " + "a" * 1500, [VALUE_TOO_LONG_NOTE]),
+    # Only the earlier reason: a shorter command would still have no buttons.
+    "backtick, too long for a button": (
+        "*Pending command:*", lambda: "echo `date` " + "a" * 1500, [BACKTICK_NOTE]
+    ),
+    "redacted, too long for a button": (
+        "*Pending command (redacted):*", lambda: _redacted("echo " + "a" * 1500), [notify.UNAPPROVABLE_NOTE]
+    ),
+}
+LOGGED_REASONS = {
+    notify.UNAPPROVABLE_NOTE: "command_contains_redacted_text",
+    BACKTICK_NOTE: "command_contains_backtick",
+    VALUE_TOO_LONG_NOTE: "button_value_too_long",
 }
 
 
@@ -600,13 +621,17 @@ async def test_a_command_that_fits_is_shown_whole_with_one_note_for_its_reason(s
     header, command, notes = SHOWN_WHOLE[reason]
     command = command()
     slack.clear()
-    await SlackNotifier().send_message("hi", requires_approval=True, approval_command=command)
+    with capture_logs() as logs:
+        await SlackNotifier().send_message("hi", requires_approval=True, approval_command=command)
     [payload] = slack
 
     shown = escaped(scrub_text(command).replace("`", "\uff40"))
     assert f"{header}\n```{shown}```" in mrkdwn(payload)
     assert not any("not shown" in text for text in mrkdwn(payload))
     assert context_texts(payload) == notes
+    assert _button_commands(payload) == ([] if notes else [command, command])
+    withheld = [entry["reason"] for entry in logs if entry["event"] == "approval_buttons_withheld"]
+    assert withheld == [LOGGED_REASONS[note] for note in notes]
 
 
 def _escaped_length(char, length):
@@ -629,7 +654,9 @@ async def test_a_command_of_any_length_fits_slacks_limit(storage, slack, monkeyp
             "hi", requires_approval=True, approval_command=wrap(_escaped_length(char, length))
         )
         [payload] = slack
-        assert bool(_button_commands(payload)) == (kind == "readable" and length <= 2975), length
+        # "a" is one byte per character shown, so a command this long never fits in a button value.
+        approvable = kind == "readable" and length <= 2975 and char != "a"
+        assert bool(_button_commands(payload)) == approvable, length
         assert all(len(text) <= 3000 for text in mrkdwn(payload) + plain(payload)), length
         assert not any(re.search(r"&(?!amp;|lt;|gt;)", text) for text in mrkdwn(payload)), length
 
@@ -655,6 +682,7 @@ async def test_a_command_too_long_to_show_cannot_be_approved(storage, slack, mon
 WITHHELD = {
     "redacted": lambda: "kubectl get pods --token=" + _secrets()["github token"],
     "too long": lambda: "echo " + "a" * 3000,
+    "too long for a button": lambda: "echo " + "a" * 1500,
     "backtick": lambda: "kubectl exec api -- sh -c 'echo `date`'",
 }
 
@@ -675,6 +703,62 @@ async def test_only_a_request_with_buttons_shows_or_tracks_an_expiry(storage, sl
     assert buttons == (reason == "approvable")
     assert any("Expires at" in text for text in mrkdwn(payload)) == buttons
     assert bool(tracked) == buttons
+
+
+@pytest.mark.asyncio
+async def test_a_reference_too_long_for_a_button_shows_and_tracks_no_expiry(storage, slack):
+    reference = CommandApprovalStore().retain("kubectl rollout undo deployment/api")
+    await SlackNotifier().send_approval_request("Roll back", reference, "", incident_id="INC-" + "9" * 2000)
+    [payload] = slack
+
+    assert _button_values(payload) == []
+    assert context_texts(payload) == [VALUE_TOO_LONG_NOTE]
+    assert storage.list_keys("default/approval_expiry") == []
+
+
+SHORT_IDS = ("default", "INC-20260101000000-abcdef")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("char", ["a", "<", "&", "\u00e9", "\u2713", "\U0001f680"])
+@pytest.mark.parametrize(
+    "org_id, incident_id", [SHORT_IDS, ("org-" + "x" * 600, "INC-" + "9" * 600)], ids=["short ids", "long ids"]
+)
+async def test_buttons_are_posted_only_when_their_value_fits_slacks_limit(storage, slack, org_id, incident_id, char):
+    # Either side of the longest command a button can carry, and of the longest shown whole.
+    carried = (2000 - len(rejection_value(org_id, incident_id, ""))) // 4 * 3 // len(char.encode())
+    shown = 2975 // len(escaped(char))
+    for count in [1, *range(carried - 2, carried + 4), *range(shown - 1, shown + 3)]:
+        command = char * count
+        slack.clear()
+        with org_credentials(org_id):
+            await SlackNotifier().send_message(
+                "hi", requires_approval=True, approval_command=command, incident_id=incident_id
+            )
+        [payload] = slack
+        value = rejection_value(org_id, incident_id, command)
+        whole, fits = count <= shown, len(value) <= 2000
+
+        assert _button_values(payload) == ([value, value] if whole and fits else []), count
+        assert context_texts(payload) == ([VALUE_TOO_LONG_NOTE] if whole and not fits else []), count
+        assert (f"```{escaped(command)}```" in _pending_text(payload)) == whole, count
+        assert ("cannot be approved]" in _pending_text(payload)) == (not whole), count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "length, extra_id, value_length", [(1440, "", 2000), (1441, "", 2004), (1440, "0", 2001)]
+)
+async def test_a_button_value_can_fill_slacks_limit(storage, slack, length, extra_id, value_length):
+    org_id, incident_id = SHORT_IDS
+    value = rejection_value(org_id, incident_id + extra_id, "a" * length)
+    assert len(value) == value_length
+    with org_credentials(org_id):
+        await SlackNotifier().send_message(
+            "hi", requires_approval=True, approval_command="a" * length, incident_id=incident_id + extra_id
+        )
+    [payload] = slack
+    assert _button_values(payload) == ([value, value] if value_length <= 2000 else [])
 
 
 @pytest.mark.asyncio
@@ -731,17 +815,18 @@ async def test_a_message_is_cut_only_when_it_does_not_fit(storage, slack, monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("char", ["a", "<", "&"])
-@pytest.mark.parametrize("length, approvable", [(2975, True), (2976, False)])
-async def test_the_longest_command_that_fits_can_be_approved(storage, slack, monkeypatch, length, approvable, char):
+@pytest.mark.parametrize("length, whole", [(2975, True), (2976, False)])
+async def test_the_longest_command_that_fits_can_be_approved(storage, slack, monkeypatch, length, whole, char):
     # The limit counts escaped characters: `<` takes four, `&` five.
     command = _escaped_length(char, length)
     slack.clear()
     await SlackNotifier().send_message("hi", requires_approval=True, approval_command=command)
     [payload] = slack
     pending = _pending_text(payload)
-    if approvable:
+    if whole:
         assert pending == f"*Pending command:*\n```{escaped(command)}```" and len(pending) == 3000
-        assert _button_commands(payload) == [command, command]
+        # 2,975 plain characters are shown whole but are too many bytes for a button value.
+        assert _button_commands(payload) == ([] if char == "a" else [command, command])
     else:
         assert len(pending) <= 3000 and _button_commands(payload) == []
 
