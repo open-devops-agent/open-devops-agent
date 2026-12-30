@@ -605,7 +605,8 @@ group/repeat interval and from each HA replica. A delivery with the same `finger
 labels when there is none) and the same `startsAt` within `ALERT_DEDUPE_WINDOW_SEC` (default 3600; `0`
 disables) is not queued again; it is listed under `duplicate_of` with the original incident ID. If every
 firing alert was a repeat, `status` is `"duplicate"`. A new `startsAt` (the alert resolved and fired
-again) is a new incident.
+again) is a new incident. An alert whose incident could not be saved (**500**) is not remembered, so the
+sender's retry is queued.
 
 ```json
 {"status": "duplicate", "incident_ids": [], "duplicate_of": ["INC-20261029100000-a1b2c3"]}

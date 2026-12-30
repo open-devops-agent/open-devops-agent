@@ -95,6 +95,37 @@ class TestWebhookDedupe:
         assert queued == []
 
 
+@pytest.mark.parametrize("endpoint", ["/webhook/alertmanager", "/webhook/grafana"])
+def test_alert_whose_incident_was_not_saved_is_queued_on_the_retry(monkeypatch, endpoint):
+    """The sender gets a 500 and sends again; that must not be answered "duplicate" (#305)."""
+    monkeypatch.setenv("WEBHOOK_SECRET", WEBHOOK_SECRET)
+    monkeypatch.delenv("ALERT_DEDUPE_WINDOW_SEC", raising=False)
+    storage = MemoryStorage()
+    monkeypatch.setattr(server.incident_queue, "storage", storage)
+    client = TestClient(
+        server.app, raise_server_exceptions=False, headers={"Authorization": f"Bearer {WEBHOOK_SECRET}"}
+    )
+    other = dict(ALERT, fingerprint="ffff0000ffff0000", labels={"alertname": "DiskFull", "host": "web-1"})
+    put_json = storage.put_json
+
+    def fail_after_the_first_save(key, value):
+        if storage.list_keys(""):
+            raise OSError("storage unavailable")
+        return put_json(key, value)
+
+    monkeypatch.setattr(storage, "put_json", fail_after_the_first_save)
+    assert client.post(endpoint, json=payload(other, ALERT)).status_code == 500
+    monkeypatch.setattr(storage, "put_json", put_json)
+
+    retry = client.post(endpoint, json=payload(other, ALERT)).json()
+
+    # Only the alert whose save failed is queued; the one saved the first time is a repeat.
+    assert retry["status"] == "queued" and len(retry["incident_ids"]) == 1
+    saved = {key.rsplit("/", 1)[-1].removesuffix(".json") for key in storage.list_keys("")}
+    assert saved == {*retry["incident_ids"], *retry["duplicate_of"]} and len(saved) == 2
+    assert client.post(endpoint, json=payload(ALERT)).json()["duplicate_of"] == retry["incident_ids"]
+
+
 class TestIdentity:
     def test_fingerprint_wins_over_labels(self):
         relabelled = dict(ALERT, labels={"alertname": "Other"})
