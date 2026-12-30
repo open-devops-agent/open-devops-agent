@@ -453,6 +453,8 @@ cut short, so it has no `limit`.
 |-------|------|---------|-------------|
 | `status` | string | every status | `applied` (active containment), `pending_approval`, `failed`, `skipped`, `rejected` or `expired` |
 
+The MCP tool `list_containment` takes the same `status`, but defaults to `applied`.
+
 **Response 200:**
 
 ```json
