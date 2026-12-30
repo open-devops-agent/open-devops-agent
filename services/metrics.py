@@ -21,6 +21,7 @@ INCIDENT_TYPES = {
 INCIDENT_SOURCES = {
     "alertmanager", "grafana", "github", "gitlab", "gitlab_ci", "bitbucket",
     "manual", "middleware", "mcp", "pagerduty", "slack",
+    "datadog", "cloudwatch", "azure_monitor",
 }
 
 INCIDENTS = Counter(

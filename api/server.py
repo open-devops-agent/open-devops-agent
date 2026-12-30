@@ -21,12 +21,12 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import uuid4
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 import structlog
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
@@ -41,6 +41,7 @@ from api.webhook_auth import (
     bearer_token,
     get_slack_signing_secret,
     get_webhook_secret,
+    hide_query_tokens_in_access_log,
     slack_auth_disabled,
     verify_hmac_sha256_signature,
     timestamp_age_sec,
@@ -56,9 +57,16 @@ from services.background_lock import (
     release_background_worker_lock,
 )
 from services.alert_dedupe import AlertDeduper
+from services.cloud_alerts import (
+    CloudAlert,
+    PayloadError,
+    azure_monitor_alert,
+    cloudwatch_alert,
+    datadog_alert,
+)
 from services.webhook_replay import DeliveryLedger
 from services.incident_queue import QUEUE_PENDING, QUEUE_PROCESSING, IncidentQueue
-from services import metrics
+from services import metrics, sns
 from services.approval_store import (
     LATE_APPROVAL_SECONDS,
     ApprovalExpiryNotices,
@@ -88,6 +96,7 @@ from tools.safety import is_emergency_stop_active
 load_dotenv()
 
 log = structlog.get_logger()
+hide_query_tokens_in_access_log()
 
 agent = DevOpsAgent()
 notifier = SlackNotifier()
@@ -1328,6 +1337,133 @@ async def pagerduty_webhook(
     queued, duplicates = [], []
     await _enqueue_alert(alert, context, queued, duplicates, bound_org)
     return _alert_response(queued, duplicates)
+
+
+async def _queue_cloud_alert(
+    parse: Callable[[Dict[str, Any]], CloudAlert], payload: dict, org: str, bound_org: Optional[str]
+) -> dict:
+    try:
+        alert = parse(payload)
+    except PayloadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if alert.ignored is not None:
+        return {"status": "ignored", **alert.ignored}
+    queued, duplicates = [], []
+    context = {**alert.context, "org_id": org}
+    await _enqueue_alert(alert.identity, context, queued, duplicates, bound_org)
+    return _alert_response(queued, duplicates)
+
+
+@app.post("/webhook/datadog")
+async def datadog_webhook(
+    request: Request,
+    x_org_id: str = Header(None, alias="X-Org-ID"),
+    x_hub_signature_256: str = Header(None),
+    x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
+    authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+):
+    """Datadog webhook with the custom payload from docs/PLATFORM_SUPPORT.md.
+
+    Auth: `Authorization: Bearer <WEBHOOK_SECRET>` (a custom header) or an HMAC signature.
+    """
+    body = await request.body()
+    bound_org = _require_webhook_auth(
+        body,
+        signature=x_hub_signature_256 or x_webhook_signature,
+        static_token=bearer_token(authorization),
+        claimed_org=x_org_id,
+        timestamp=x_webhook_timestamp,
+    )
+    org = x_org_id or os.getenv("ORG_ID", "default")
+    _authorize_webhook_org(bound_org, org)
+    return await _queue_cloud_alert(datadog_alert, _parse_json_body(body), org, bound_org)
+
+
+@app.post("/webhook/cloudwatch")
+async def cloudwatch_webhook(
+    request: Request,
+    token: str = Query(None),
+    org_id: str = Query(None),
+    x_org_id: str = Header(None, alias="X-Org-ID"),
+    x_hub_signature_256: str = Header(None),
+    x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
+    authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+):
+    """CloudWatch alarms from an SNS topic, whose subscription is confirmed here.
+
+    Auth: `?token=<WEBHOOK_SECRET>` (SNS cannot send headers), a bearer token or an HMAC
+    signature, and then the SNS signature of the message itself.
+    """
+    body = await request.body()
+    claimed_org = x_org_id or org_id
+    bound_org = _require_webhook_auth(
+        body,
+        signature=x_hub_signature_256 or x_webhook_signature,
+        static_token=token or bearer_token(authorization),
+        claimed_org=claimed_org,
+        timestamp=x_webhook_timestamp,
+    )
+    org = claimed_org or os.getenv("ORG_ID", "default")
+    _authorize_webhook_org(bound_org, org)
+
+    message = _parse_json_body(body)
+    if not sns.is_sns_message(message):
+        raise HTTPException(
+            status_code=400,
+            detail="Not an SNS message: turn raw message delivery off for the SNS subscription",
+        )
+    try:
+        await sns.verify_message(message)
+    except sns.SnsMessageError as exc:
+        log.warning("sns_message_refused", reason=str(exc))
+        raise HTTPException(status_code=401, detail="Invalid SNS signature") from None
+    except sns.SnsUnavailableError as exc:  # SNS retries a 5xx, but not a 4xx
+        log.warning("sns_certificate_unavailable", reason=str(exc))
+        raise HTTPException(status_code=503, detail="SNS signing certificate unavailable") from None
+
+    if message["Type"] == "SubscriptionConfirmation":
+        try:
+            await sns.confirm_subscription(message)
+        except sns.SnsUnavailableError as exc:
+            log.warning("sns_confirmation_failed", topic_arn=message["TopicArn"], reason=str(exc))
+            raise HTTPException(status_code=502, detail="SNS did not confirm the subscription") from None
+        log.info("sns_subscription_confirmed", topic_arn=message["TopicArn"], org_id=org)
+        return {"status": "confirmed", "topic_arn": message["TopicArn"]}
+    if message["Type"] == "UnsubscribeConfirmation":
+        return {"status": "ignored", "reason": "unsubscribe_confirmation"}
+    return await _queue_cloud_alert(cloudwatch_alert, message, org, bound_org)
+
+
+@app.post("/webhook/azure-monitor")
+async def azure_monitor_webhook(
+    request: Request,
+    token: str = Query(None),
+    org_id: str = Query(None),
+    x_org_id: str = Header(None, alias="X-Org-ID"),
+    x_hub_signature_256: str = Header(None),
+    x_webhook_signature: str = Header(None, alias="X-Webhook-Signature"),
+    authorization: str = Header(None),
+    x_webhook_timestamp: str = Header(None, alias="X-Webhook-Timestamp"),
+):
+    """Azure Monitor action group webhook with the common alert schema.
+
+    Auth: `?token=<WEBHOOK_SECRET>` (action groups cannot send headers), a bearer token or
+    an HMAC signature. The query token wins: a secure webhook sends its own bearer token.
+    """
+    body = await request.body()
+    claimed_org = x_org_id or org_id
+    bound_org = _require_webhook_auth(
+        body,
+        signature=x_hub_signature_256 or x_webhook_signature,
+        static_token=token or bearer_token(authorization),
+        claimed_org=claimed_org,
+        timestamp=x_webhook_timestamp,
+    )
+    org = claimed_org or os.getenv("ORG_ID", "default")
+    _authorize_webhook_org(bound_org, org)
+    return await _queue_cloud_alert(azure_monitor_alert, _parse_json_body(body), org, bound_org)
 
 
 @app.post("/webhook/manual")

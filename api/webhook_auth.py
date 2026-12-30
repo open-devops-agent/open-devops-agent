@@ -3,9 +3,11 @@ Webhook and Slack request signature verification.
 """
 import hashlib
 import hmac
+import logging
 import os
 import time
 from typing import Optional
+from urllib.parse import unquote_plus
 
 
 def _signatures_equal(expected: str, provided: str) -> bool:
@@ -235,3 +237,38 @@ def verify_signed_payload(
     if timestamp_required():
         return False
     return verify_hmac_sha256_signature(payload, signature, secret)
+
+
+# ─── Query-string tokens ──────────────────────────────────────────────────────
+
+
+class QueryTokenFilter(logging.Filter):
+    """Hide the ``token`` query parameter in uvicorn's access log.
+
+    SNS and Azure action groups cannot send headers, so their webhook URLs carry the
+    secret, and uvicorn logs every request's path with its query string.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # uvicorn's arguments: client address, method, path with query, HTTP version, status
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            record.args = (*args[:2], _hide_query_token(args[2]), *args[3:])
+        return True
+
+
+def _hide_query_token(path: str) -> str:
+    route, mark, query = path.partition("?")
+    parameters = []
+    for parameter in query.split("&"):
+        name = parameter.partition("=")[0]
+        parameters.append(f"{name}=***" if unquote_plus(name) == "token" else parameter)
+    return route + mark + "&".join(parameters)
+
+
+_query_token_filter = QueryTokenFilter()
+
+
+def hide_query_tokens_in_access_log() -> None:
+    """Install the filter; repeated calls add it once."""
+    logging.getLogger("uvicorn.access").addFilter(_query_token_filter)

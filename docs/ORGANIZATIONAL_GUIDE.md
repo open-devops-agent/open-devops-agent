@@ -407,6 +407,9 @@ route:
 }
 ```
 
+The webhook itself needs a custom payload and headers: see
+[Datadog ingress](PLATFORM_SUPPORT.md#datadog-ingress).
+
 ### 4. ChatOps Integration
 
 **Slack Integration:**
