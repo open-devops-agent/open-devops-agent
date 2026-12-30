@@ -36,3 +36,11 @@ def lenient_credential_validation(monkeypatch):
     """Most tests store placeholder keys ("gh-token", "default-gitlab"); validation
     is exercised on its own in test_credential_lifecycle.py, which sets strict mode."""
     monkeypatch.setenv("CREDENTIAL_VALIDATION", "off")
+
+
+@pytest.fixture(autouse=True)
+def plain_claude_model(monkeypatch):
+    """Agent-loop tests mock ``anthropic.Anthropic().messages.create``. The default
+    model sends through ``beta.messages.create`` with refusal fallbacks, which
+    test_llm_providers.py covers on its own, so pin a model without them here."""
+    monkeypatch.setenv("CLAUDE_MODEL", "claude-test-model")

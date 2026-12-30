@@ -2,13 +2,33 @@
 """
 Incident Simulator — Test the agent with realistic fake incidents.
 Usage: python scripts/simulate_incident.py [cicd|k8s|server|dockerfile]
+
+Environment:
+  AGENT_URL       the agent's base URL (default http://localhost:8000)
+  WEBHOOK_SECRET  the server's webhook secret; requests are signed with it.
+                  Without it, the server must run with WEBHOOK_AUTH_DISABLED=true.
 """
 import asyncio
+import hashlib
+import hmac
 import json
+import os
 import sys
+import time
 import httpx
 
-BASE_URL = "http://localhost:8000"
+BASE_URL = os.getenv("AGENT_URL", "http://localhost:8000").rstrip("/")
+
+
+def signed_headers(body: bytes) -> dict:
+    """Timestamped HMAC headers for /webhook/manual, or none without a secret."""
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    if not secret:
+        return {}
+    timestamp = str(int(time.time()))
+    digest = hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
+    return {"X-Webhook-Timestamp": timestamp, "X-Webhook-Signature": f"sha256={digest}"}
+
 
 INCIDENTS = {
     "cicd": {
@@ -35,7 +55,8 @@ Error: Process completed with exit code 1.
     "k8s": {
         "type": "k8s",
         "source": "manual",
-        "namespace": "production",
+        # "default" is the only namespace allowed out of the box (ALLOWED_NAMESPACES).
+        "namespace": "default",
         "pod": "api-deployment",
         "alertname": "PodCrashLooping",
         "description": "API pods are CrashLoopBackOff. Multiple OOMKilled events in the last 10 minutes.",
@@ -127,8 +148,12 @@ async def simulate(incident_type: str):
     print(f"\n🚨 Simulating {incident_type.upper()} incident...")
     print(f"Sending to {BASE_URL}/webhook/manual\n")
 
+    body = json.dumps(incident).encode()
+    headers = {"Content-Type": "application/json", **signed_headers(body)}
+    if "X-Webhook-Signature" not in headers:
+        print("WEBHOOK_SECRET is not set: sending unsigned (the server needs WEBHOOK_AUTH_DISABLED=true)\n")
     async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.post(f"{BASE_URL}/webhook/manual", json=incident)
+        resp = await client.post(f"{BASE_URL}/webhook/manual", content=body, headers=headers)
         print(f"Status: {resp.status_code}")
         print(f"Response: {json.dumps(resp.json(), indent=2)}")
 

@@ -22,7 +22,7 @@ from agent.grounding import (
     has_successful_remediation,
     validate_resolution,
 )
-from agent.llm import LLMTransientError, build_provider
+from agent.llm import CLAUDE_MAX_TOKENS, DEFAULT_CLAUDE_MODEL, LLMTransientError, build_provider
 from agent.prompts import get_system_prompt
 from collectors.k8s import K8sCollector
 from collectors.github import GitHubCollector
@@ -1149,7 +1149,7 @@ class DevOpsAgent:
         self.org_docs = OrgDocs()
         self.claude_retries = int(os.getenv("CLAUDE_API_RETRIES", "3"))
         self.claude_retry_delay = float(os.getenv("CLAUDE_RETRY_DELAY_SEC", "2"))
-        self.model = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-20250514")
+        self.model = os.getenv("CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL)
 
     def _llm(self):
         """The org's AI model provider (LLM_PROVIDER; Anthropic by default).
@@ -1280,6 +1280,7 @@ class DevOpsAgent:
 
         system_prompt = get_system_prompt(issue_type)
         grounding_retries = 0
+        stopped_early = None
 
         while steps < self.max_steps:
             steps += 1
@@ -1413,6 +1414,9 @@ class DevOpsAgent:
                 self._save_checkpoint(org_id, incident_id, messages, actions_taken, steps, full_context, issue_type)
                 continue
 
+            # max_tokens, refusal and the like: say so instead of "max steps reached".
+            stopped_early = response.stop_reason
+            log.warning("Model stopped early", incident_id=incident_id, stop_reason=stopped_early)
             break
 
         result = {
@@ -1420,7 +1424,10 @@ class DevOpsAgent:
             "issue_type": issue_type,
             "threat_findings": full_context.get("threat_findings"),
             "prompt_injection": full_context.get("prompt_injection"),
-            "diagnosis": "Max steps reached without resolution",
+            "diagnosis": (
+                f"The model stopped before resolving the incident (stop_reason: {stopped_early})"
+                if stopped_early else "Max steps reached without resolution"
+            ),
             "actions": actions_taken,
             "steps": steps,
             "incident_id": incident_id,
@@ -1448,7 +1455,7 @@ class DevOpsAgent:
                     system=system_prompt,
                     messages=messages,
                     tools=AGENT_TOOLS,
-                    max_tokens=4096,
+                    max_tokens=CLAUDE_MAX_TOKENS,
                 )
                 record_llm_usage(provider.model, getattr(response, "usage", None))
                 return response
