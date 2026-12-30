@@ -47,7 +47,7 @@ from collectors.server import ServerCollector
 from collectors.security_scanner import SecurityScanner
 from tools.containment import record_containment_outcome, stale_containment_reason
 from tools.executor import SafeExecutor
-from tools.safety import MUTATING_AGENT_TOOLS, check_emergency_stop_for_tool
+from tools.safety import MUTATING_AGENT_TOOLS, check_emergency_stop_for_tool, is_emergency_stop_active
 from tools.k8s_tools import K8sTools
 from tools.github_tools import GitHubTools
 from tools.cicd_tools import CICDTools
@@ -66,7 +66,7 @@ from tools.data_state import DataStateTools
 from tools.code_review import CodeReviewTools, detect_platform_from_url
 from collectors.database_policy import check_database_access
 from services.incident_store import IncidentStore
-from services.approval_store import CommandApprovalStore
+from services.approval_store import CommandApprovalStore, reference_expiry
 from tools.containment import ContainmentTools, delete_precheck
 from services.org_docs import OrgDocs
 from services.org_context import org_agent_credentials
@@ -1496,7 +1496,7 @@ class DevOpsAgent:
             result: dict = {}
             error: Optional[BaseException] = None
             try:
-                result = await self.executor.run(command)
+                result = await self._run_approved(command)
             except Exception as exc:
                 error = exc
                 raise
@@ -1514,11 +1514,27 @@ class DevOpsAgent:
                 )
                 return
             status = "✅ Approved action executed" if result.get("success") else "❌ Approved action failed"
-            output = neutralise_backticks(scrub_text(result.get("stdout", "")))
+            output = result.get("stdout", "")
+            if not result.get("success"):
+                reason = result.get("stderr") or result.get("error") or result.get("message")
+                output = "\n".join(filter(None, (output, reason)))
+            output = neutralise_backticks(scrub_text(output))
             await self.notifier.send_message(
                 f"{status} for `{neutralise_backticks(incident_id)}`:\n"
                 f"```{neutralise_backticks(command)}```\nResult: {output}"
             )
+
+    async def _run_approved(self, command: str) -> dict:
+        """Run what an approval stands for: a retained ArgoCD operation, or else a shell command."""
+        # The executor answers for an emergency stop, which spends no approval, and for an unusable reference.
+        if reference_expiry(command) is not None and not is_emergency_stop_active():
+            try:
+                operation = CommandApprovalStore().resolve_operation(command)
+            except RuntimeError:
+                operation = None
+            if operation is not None:
+                return await self.argocd_tools.run_approved(operation)
+        return await self.executor.run(command)
 
     def _incident_storage(self) -> Optional[StorageProvider]:
         try:

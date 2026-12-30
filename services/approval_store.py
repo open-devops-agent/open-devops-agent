@@ -383,23 +383,32 @@ class CommandApprovalStore:
                     )
 
     def retain(
-        self, command: str, host: Optional[str] = None, ttl_seconds: Optional[int] = None
+        self,
+        command: str,
+        host: Optional[str] = None,
+        ttl_seconds: Optional[int] = None,
+        operation: Optional[dict] = None,
     ) -> str:
-        """Admit a bounded, expiring operation without reusing a live slot."""
+        """Admit a bounded, expiring operation without reusing a live slot.
+
+        An ``operation`` is run by the agent, not a shell: ``command`` then only describes it. It is the
+        reference's label, never cut, because the approver has to read all of what the button runs.
+        """
         self.cleanup()
         org_id = current_org_id()
         ttl = approval_ttl() if ttl_seconds is None else bounded_ttl(ttl_seconds)
         created_at = int(time.time())
         expires_at = created_at + ttl
         window = expires_at // APPROVAL_WINDOW_SECONDS
-        target_label = json.dumps(str(host or "localhost")[:128])
+        target_label = json.dumps(command if operation else str(host or "localhost")[:128])
         for slot in range(APPROVALS_PER_WINDOW):
             identifier = f"{expires_at:08x}{slot:04x}{uuid4().hex[:20]}"
             reference = f"{APPROVAL_REFERENCE_PREFIX}{identifier} ({target_label})"
             record = {
                 "org_id": org_id,
                 "reference": reference,
-                "command": command,
+                # Never both: `resolve` must not hand the description of an operation to a shell.
+                **({"operation": operation} if operation else {"command": command}),
                 "host": host,
                 "created_at": created_at,
                 "expires_at": expires_at,
@@ -433,6 +442,14 @@ class CommandApprovalStore:
         )
 
     def resolve(self, reference: str) -> Optional[str]:
+        """Spend a reference to a shell command and return the command; None for any other reference."""
+        return self._spend(reference, "command", str)
+
+    def resolve_operation(self, reference: str) -> Optional[dict]:
+        """Spend a reference to an ``operation`` and return it; None for any other reference."""
+        return self._spend(reference, "operation", dict)
+
+    def _spend(self, reference: str, field: str, kind: type):
         """Atomically spend a matching, unexpired reference before execution.
 
         A failed execution also spends the reference. Consumption requires
@@ -468,8 +485,8 @@ class CommandApprovalStore:
             or record.get("expires_at") != expires_at
         ):
             return None
-        command = record.get("command")
-        if not isinstance(command, str) or not command:
+        retained = record.get(field)
+        if not isinstance(retained, kind) or not retained:
             return None
         ApprovalExpiryNotices(self.storage).forget(reference)
         if not self._consume_existing(key, record):
@@ -479,7 +496,7 @@ class CommandApprovalStore:
             self.storage.delete(key)
             return None
         self.storage.delete(key)
-        return command
+        return retained
 
     def _rejection_key(self, identifier: str) -> str:
         """Beside the payload, under the name ``cleanup`` removes when the reference expires."""
@@ -492,7 +509,7 @@ class CommandApprovalStore:
         Returns whether the request is rejected, now or earlier; False means that
         the reference was already gone for another reason.
         """
-        if self.resolve(reference) is None:
+        if self.resolve(reference) is None and self.resolve_operation(reference) is None:
             return self.rejection(reference) is not None
         try:
             key = self._rejection_key(reference_identifier(reference))
