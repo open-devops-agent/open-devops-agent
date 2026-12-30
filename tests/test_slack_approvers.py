@@ -431,6 +431,7 @@ async def test_the_agent_hands_the_incident_to_the_notifier():
     class _Stub:
         def __init__(self):
             self.notifier = AsyncMock()
+            self.notifier.send_message.return_value = True
 
     stub = _Stub()
     result = await DevOpsAgent._execute_tool(

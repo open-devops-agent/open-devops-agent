@@ -118,10 +118,11 @@ class SlackNotifier:
         requires_approval: bool = False,
         approval_command: Optional[str] = None,
         incident_id: Optional[str] = None,
-    ):
+    ) -> bool:
+        """Post to Slack; True only when Slack accepted the message."""
         if not self._webhook_url():
             log.warning("SLACK_WEBHOOK_URL not set — skipping notification")
-            return
+            return False
 
         message = scrub_text(message)
         # Escaped here only: the expiry notice stores `message` and re-posts it.
@@ -223,17 +224,18 @@ class SlackNotifier:
                 response = await client.post(self._webhook_url(), json=payload)
             except Exception as e:
                 log.error("Slack notification failed", error=str(e))
-                return
+                return False
         if not response.is_success:
             # Not raise_for_status(): its message contains the webhook URL, which lets anyone post.
             log.error("Slack notification failed", status_code=response.status_code)
-            return
+            return False
 
         if approvable and reference_expiry(approval_command) is not None:
             try:
                 ApprovalExpiryNotices().track(approval_command, message)
             except Exception as e:
                 log.warning("approval_expiry_tracking_failed", error=str(e))
+        return True
 
     async def send_approval_request(
         self,
@@ -241,8 +243,8 @@ class SlackNotifier:
         command: str,
         encoded: str,
         incident_id: Optional[str] = None,
-    ):
-        await self.send_message(
+    ) -> bool:
+        return await self.send_message(
             f"*Action requires approval:*\n{description}\n\n```{neutralise_backticks(command)}```",
             severity="warning",
             requires_approval=True,
@@ -250,7 +252,7 @@ class SlackNotifier:
             incident_id=incident_id,
         )
 
-    async def send_resolution(self, incident_id: str, result: dict):
+    async def send_resolution(self, incident_id: str, result: dict) -> bool:
         resolved = result.get("resolved", False)
         actions = result.get("actions", [])
         diagnosis = result.get("diagnosis", "")
@@ -272,14 +274,14 @@ class SlackNotifier:
             f"{action_summary}"
         )
 
-        await self.send_message(
+        return await self.send_message(
             message,
             severity="info" if resolved else "warning",
             resolved=resolved,
         )
 
-    async def send_error(self, incident_id: str, error: str):
-        await self.send_message(
+    async def send_error(self, incident_id: str, error: str) -> bool:
+        return await self.send_message(
             f"*Agent error for incident `{neutralise_backticks(incident_id)}`:*\n"
             f"```{neutralise_backticks(error)}```\n\nEscalating to on-call.",
             severity="critical",
@@ -294,7 +296,7 @@ class SlackNotifier:
         description: str,
         duration_minutes: float = 0,
         priority: str = "high",
-    ):
+    ) -> bool:
         """Notify team that incident requires human intervention / ticket created."""
         reason_labels = {
             "timeout_unresolved": "⏱️ Exceeded time limit",
@@ -324,7 +326,7 @@ class SlackNotifier:
             f"*Details:*\n{neutralise_backticks(_clip(description, 1500))}"
             f"{ticket_note}"
         )
-        await self.send_message(message, severity="critical", resolved=False)
+        return await self.send_message(message, severity="critical", resolved=False)
 
     async def send_fix_suggestion(
         self,
@@ -333,7 +335,7 @@ class SlackNotifier:
         commands: list,
         config_snippets: Optional[list] = None,
         verification_steps: Optional[list] = None,
-    ):
+    ) -> bool:
         """Notify team of a validated non-destructive fix suggestion from Claude."""
         cmd_text = "\n".join(f"• `{neutralise_backticks(c)}`" for c in commands[:8])
         config_text = ""
@@ -354,4 +356,4 @@ class SlackNotifier:
             f"{config_text}"
             f"{verify_text}"
         )
-        await self.send_message(message, severity="info", resolved=False)
+        return await self.send_message(message, severity="info", resolved=False)

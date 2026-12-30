@@ -2292,7 +2292,7 @@ class DevOpsAgent:
                 return suggestion
 
             elif name == "notify_slack":
-                await self.notifier.send_message(
+                sent = await self.notifier.send_message(
                     inputs["message"],
                     severity=inputs.get("severity", "info"),
                     resolved=inputs.get("resolved", False),
@@ -2300,7 +2300,7 @@ class DevOpsAgent:
                     approval_command=inputs.get("approval_command"),
                     incident_id=incident_id,
                 )
-                return {"sent": True}
+                return {"sent": sent}
 
             else:
                 return {"error": f"Unknown tool: {name}"}

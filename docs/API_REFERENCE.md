@@ -319,7 +319,7 @@ When the agent cannot resolve an incident, audit entries include escalation meta
 }
 ```
 
-See [ESCALATION.md](ESCALATION.md) for configuration.
+`"sent": false` means the message or email did not go out. See [ESCALATION.md](ESCALATION.md) for configuration.
 
 ---
 
@@ -848,7 +848,8 @@ reference carries its own expiry.
 An approval message with buttons shows when it expires ("Expires at HH:MM UTC on YYYY-MM-DD (in 59m)").
 If the approval is neither used nor cancelled by a rejection in time, the containment reminder loop
 (`CONTAINMENT_REMINDER_INTERVAL_SEC`) posts one "This approval expired unanswered" message to the
-channel with the request's summary. An approval clicked 15 minutes or more after it was requested names
+channel with the request's summary. If Slack does not accept it, it is posted again after growing waits,
+for a week after the expiry. An approval clicked 15 minutes or more after it was requested names
 its age in the confirmation ("requested 3h 40m ago; check it is still needed").
 
 **Content-Type:** `application/x-www-form-urlencoded`

@@ -119,9 +119,9 @@ async def test_a_refused_post_is_logged_and_not_tracked(storage, answering_slack
     reference = CommandApprovalStore().retain("kubectl rollout undo deployment/api")
     with capture_logs() as logs:
         if approval:
-            assert await SlackNotifier().send_approval_request("Rollback `api`", reference, "") is None
+            assert await SlackNotifier().send_approval_request("Rollback `api`", reference, "") is False
         else:
-            assert await SlackNotifier().send_message("Rolled back") is None
+            assert await SlackNotifier().send_message("Rolled back") is False
 
     assert len(answering_slack.requests) == 1
     assert failed_posts(logs) == [
