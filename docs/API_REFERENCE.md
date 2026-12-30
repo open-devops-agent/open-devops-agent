@@ -235,7 +235,7 @@ is the org's: its `value`, its `source` (`platform` or `org`) and the `ceiling` 
 ```json
 {
   "status": "ok",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "auto_apply": "false",
   "auto_apply_effective": {"value": false, "source": "platform", "ceiling": false},
   "emergency_stop": false,
