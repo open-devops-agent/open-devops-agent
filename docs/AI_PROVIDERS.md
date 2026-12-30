@@ -14,7 +14,7 @@ Set these in `.env` for the whole server, or per org (see [Per-organization](#pe
 
 | Provider | `LLM_PROVIDER` | Key | `LLM_MODEL` | Notes |
 |---|---|---|---|---|
-| Anthropic Claude | `anthropic` (default) | `ANTHROPIC_API_KEY` | optional (`CLAUDE_MODEL` still works) | unchanged default |
+| Anthropic Claude | `anthropic` (default) | `ANTHROPIC_API_KEY` | optional (`CLAUDE_MODEL` still works) | default `claude-opus-5-6` (needs 30-day data retention on your Anthropic account; under zero data retention set `claude-opus-5-5`) |
 | OpenAI | `openai` | `OPENAI_API_KEY` | required, e.g. your chosen GPT model | `https://api.openai.com/v1` |
 | Google Gemini | `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | required, e.g. a Gemini Pro model | Google's OpenAI-compatible endpoint |
 | Azure OpenAI | `azure_openai` | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT` | required: your **deployment name** | `AZURE_OPENAI_API_VERSION` defaults to `2024-10-21` |

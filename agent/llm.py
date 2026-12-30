@@ -30,7 +30,19 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-20250514"
+# claude-sonnet-4-20250514, the old default, was retired on 2026-06-15.
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-6"
+# Thinking is always on for current Claude models and counts toward max_tokens.
+CLAUDE_MAX_TOKENS = 16000
+# Models that accept server-side refusal fallbacks. On these, a request that a
+# safety classifier declines (security incidents can look like attack work) is
+# re-run on a fallback model inside the same call instead of stopping the run.
+REFUSAL_FALLBACK_MODELS = frozenset({
+    "claude-fable-5-2", "claude-fable-5-1",
+    "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+    "claude-sonnet-5-6", "claude-sonnet-5-5",
+})
+REFUSAL_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 PROVIDERS = ("anthropic", "openai", "gemini", "azure_openai", "ollama", "openai_compatible")
 
@@ -165,14 +177,13 @@ class AnthropicProvider:
 
     def create(self, *, system: str, messages: list, tools: list, max_tokens: int):
         anthropic = self._anthropic
+        request = dict(model=self.model, max_tokens=max_tokens, system=system, tools=tools, messages=messages)
         try:
-            return self._client.messages.create(
-                model=self.model,
-                max_tokens=max_tokens,
-                system=system,
-                tools=tools,
-                messages=messages,
-            )
+            if self.model in REFUSAL_FALLBACK_MODELS:
+                return self._client.beta.messages.create(
+                    **request, betas=[REFUSAL_FALLBACK_BETA], fallbacks="default"
+                )
+            return self._client.messages.create(**request)
         except (
             anthropic.APIConnectionError,
             anthropic.RateLimitError,
