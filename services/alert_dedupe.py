@@ -93,3 +93,7 @@ class AlertDeduper:
         # treat this delivery as a new attempt.
         self.storage.put_json(key, marker)
         return True, incident_id
+
+    def release(self, org_id: str, alert: dict) -> bool:
+        """Forget a claim whose incident was not saved, so that the sender's retry is queued (#305)."""
+        return self.storage.delete(self._key(org_id, alert_identity(alert)))

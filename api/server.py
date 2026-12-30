@@ -1030,7 +1030,11 @@ async def _enqueue_alert(
     if not claimed:
         duplicates.append(existing)
         return
-    queued.append(await enqueue_incident(context, incident_id=incident_id))
+    try:
+        queued.append(await enqueue_incident(context, incident_id=incident_id))
+    except Exception:
+        alert_deduper.release(org, alert)
+        raise
 
 
 def _alert_response(queued: list, duplicates: list) -> dict:
