@@ -184,6 +184,34 @@ class TestIncidentStore:
         for key in fresh_keys:
             assert storage.exists(key)
 
+    @pytest.mark.parametrize("now", [
+        datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc),  # cutoff 3 September
+        datetime(2026, 12, 29, 23, 59, 59, 999999, tzinfo=timezone.utc),  # cutoff 30 September
+    ])
+    def test_apply_retention_keeps_the_month_the_cutoff_falls_in(self, monkeypatch, now):
+        """A key's path names only a month, whose last day may still be inside the period (#300)."""
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        monkeypatch.setenv("AUDIT_RETENTION_DAYS", "90")
+        monkeypatch.setattr("services.incident_store.datetime", FixedDatetime)
+        storage = MemoryStorage()
+        keys = {
+            month: [f"org1/audit/2026/{month}/INC-1.json", f"org1/logs/2026/{month}/INC-1/conversation.json"]
+            for month in ("08", "09", "10")
+        }
+        for month_keys in keys.values():
+            for key in month_keys:
+                storage.put_json(key, {"id": "x"})
+
+        assert IncidentStore(storage).apply_retention("org1") == 2
+
+        assert sorted(storage.list_keys("org1/")) == sorted(keys["09"] + keys["10"])
+
     def test_apply_retention_deletes_production_checkpoint_and_queue_keys(self, monkeypatch):
         """Issue #50: checkpoint_key()/queue_key() entries age out via payload timestamps."""
         monkeypatch.setenv("AUDIT_RETENTION_DAYS", "90")

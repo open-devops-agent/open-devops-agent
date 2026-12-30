@@ -107,7 +107,7 @@ class IncidentStore:
         if self.retention_days <= 0:
             return 0
         cutoff = datetime.now(timezone.utc) - timedelta(days=self.retention_days)
-        month_cutoff = cutoff.replace(day=1)
+        month_cutoff = cutoff.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         deleted = 0
         for category in ("audit", "logs", "checkpoints", "queue", "review_dedupe", "review_claims", "alert_dedupe"):
             for key in self.storage.list_keys(self.storage.org_prefix(org_id, category)):
