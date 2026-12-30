@@ -16,6 +16,7 @@ from services.incident_store import IncidentStore
 from services.org_config import CredentialValidationError, OrgConfig
 from services.org_context import org_agent_credentials
 from services.org_docs import OrgDocs
+from tools.containment import ContainmentStatus, containment_records
 
 load_dotenv()
 
@@ -192,6 +193,20 @@ def register_platform_tools(
         org = resolve_org(org_id)
         events = incident_store.list_audit(org, limit=limit)
         return {"org_id": org, "total": len(events), "events": events}
+
+    @mcp.tool(
+        name="list_containment",
+        description=(
+            "List active containment for an organization: pod isolations, node cordons, disabled access keys and "
+            "IP blocks, each with its reverse commands. status=null lists every request, whatever became of it. "
+            "A reverse command that contains a [REDACTED_...] placeholder is incomplete: "
+            "fill in the value before running it."
+        ),
+    )
+    async def list_containment(org_id: str = "", status: Optional[ContainmentStatus] = "applied") -> dict:
+        org = resolve_org(org_id)
+        records = containment_records(incident_store.storage, org, status)
+        return {"org_id": org, "total": len(records), "containment": records}
 
     @mcp.tool(name="list_org_docs", description="List runbooks, playbooks, and policies stored for an organization.")
     async def list_org_docs(org_id: str = "", prefix: str = "") -> dict:

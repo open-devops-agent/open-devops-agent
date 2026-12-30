@@ -26,7 +26,7 @@ import os
 import re
 import shlex
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
 
 import structlog
@@ -66,6 +66,12 @@ OUTCOME_STATUS = {
     "expired": "expired",
 }
 FINAL_STATUSES = ("applied", "failed")
+ContainmentStatus = Literal["pending_approval", "applied", "failed", "skipped", "rejected", "expired"]
+# An allow-list: `approval_reference`, which an approval is spent with, must never be listed.
+LISTED_FIELDS = (
+    "action", "action_id", "incident_id", "status", "description", "target", "reverse", "reverse_note",
+    "requested_at", "applied_at", "duration_hours", "expires_at",
+)
 POD_PHASES_GONE = ("Succeeded", "Failed")
 # Evidence is stored, not sent to the model, so keep it whole (#206).
 EVIDENCE_TIMEOUT_SEC = int(os.getenv("EVIDENCE_TIMEOUT_SEC", "180"))
@@ -536,6 +542,30 @@ def expire_open_records(storage, org_id: str) -> None:
                 storage.delete(key)
         except (KeyError, ValueError, TypeError):
             continue
+
+
+def containment_records(storage, org_id: str, status: Optional[ContainmentStatus] = None) -> List[dict]:
+    """The org's containment requests, or only those with ``status``, newest first.
+
+    A storage failure is raised: a shorter list would read as "nothing else is isolated".
+    """
+    records = []
+    for key in storage.list_keys(storage.org_prefix(org_id, "logs")):
+        if not key.rsplit("/", 1)[-1].startswith("containment-"):
+            continue
+        try:
+            record = storage.get_json(key)
+        except ValueError as exc:
+            log.warning("containment_record_unreadable", key=key, error=str(exc))
+            continue
+        if isinstance(record, dict) and (status is None or record.get("status") == status):
+            # Scrubbed again: a stored record may predate a redaction pattern.
+            records.append(scrub_value({field: record[field] for field in LISTED_FIELDS if field in record}))
+    records.sort(
+        key=lambda record: record["requested_at"] if isinstance(record.get("requested_at"), str) else "",
+        reverse=True,
+    )
+    return records
 
 
 def precheck_key(storage, org_id: str, reference: str) -> Optional[str]:

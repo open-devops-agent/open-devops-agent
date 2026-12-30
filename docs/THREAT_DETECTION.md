@@ -131,7 +131,8 @@ Every request:
    shell syntax is refused.
 2. **Saves evidence** with fixed read-only commands to the incident's logs (`evidence-<action>.json`)
    before anything changes. Secret values are redacted.
-3. **Sends a Slack approval** showing the exact change and its reverse, through the approver allowlist
+3. **Sends a Slack approval** showing the change and its reverse, with
+   [redaction](#listing-active-containment), through the approver allowlist
    (`SLACK_APPROVER_IDS`), and records who approved. This happens whatever `AUTO_APPLY` says.
    The button stays usable for `CONTAINMENT_APPROVAL_TTL_SECONDS` (unset = `APPROVAL_TTL_SECONDS`).
 4. **Records** the action with its reverse command (`containment-<action>.json`). Its `status` says what
@@ -163,8 +164,29 @@ Every request:
   or /64 (IPv6).
 
 The agent never deletes, so undoing an isolation or an IP block, which removes a rule, is always a
-human action. The exact command is in the approval message, in the record, and in the expiry reminder.
+human action. The command is in the approval message, in the record, and in the expiry reminder. In a key's
+reverse command, a value may be [redacted](#listing-active-containment).
 `isolate_pod` needs a CNI that enforces NetworkPolicy, such as Calico or Cilium.
+
+### Listing active containment
+
+`GET /orgs/{org_id}/containment?status=applied` ([API reference](API_REFERENCE.md#containment)) and the MCP
+tool `list_containment` list the containment that was applied, each with its reverse commands. To list every
+request, leave out `status` in the route, or pass `status=null` to the tool.
+
+What the list does not know:
+
+- **Changes reversed by hand.** The agent does not see them, so the record stays `applied`.
+- **Changes that partly failed.** A `failed` change may have partly taken effect, and it is not in the `applied`
+  list, so check `status=failed` too.
+- **Requests from version 1.6.5 or older.** Their records stay `pending_approval` even if the change was
+  applied, so check `status=pending_approval` too.
+- **Old records.** Records are deleted by the month of the request, even if the change is still in place. A
+  record can go up to a month before it is `AUDIT_RETENTION_DAYS` old (default 90, `0` keeps them).
+- **Redacted values.** Redaction replaces AWS `AKIA…` key IDs and email addresses, such as GCP service
+  account emails, also inside the reverse command. A reverse command that contains a `[REDACTED_…]`
+  placeholder is incomplete: fill in the value before you run it. The agent's Slack messages and incident
+  logs are redacted too, so take the value from the original alert or from the cloud account.
 
 ## Not yet included
 

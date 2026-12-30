@@ -1,17 +1,22 @@
 """The containment record says what happened to the request, from the Slack click to the block's expiry (#209)."""
 import asyncio
 import copy
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from mcp.server.fastmcp.exceptions import ToolError
+from structlog.testing import capture_logs
 
 from agent.core import DevOpsAgent
 from api import server
+from devops_mcp.server import create_mcp_server
 from services.incident_store import IncidentStore
 from services.org_config import OrgConfig
+from services.pii_scrubber import scrub_value
 from storage.memory_storage import MemoryStorage
 from tests.test_containment import READ_ONLY_PREFIXES
 from tests.test_slack_approvers import SIGNING_SECRET, approval_value, post_action, rejection_value
@@ -22,6 +27,8 @@ TTL = timedelta(hours=1)
 SUCCEEDED = {"success": True, "returncode": 0, "stdout": "done", "stderr": ""}
 FAILED = {"success": False, "returncode": 1, "stdout": "", "stderr": "AccessDenied"}
 BLOCK = {"ip": "203.0.113.7", "provider": "aws", "resource_id": "acl-0abc", "expires_hours": 6}
+AWS_KEY = {"provider": "aws", "key_id": "AKIA" + "ABCDEFGHIJKLMNOP", "principal": "ci-bot"}
+GCP_KEY = {"provider": "gcp", "key_id": "ab12" * 10, "principal": "ci-bot@acme-prod.iam.gserviceaccount.com"}
 
 
 @pytest.fixture
@@ -485,3 +492,185 @@ def test_storage_failure_stops_the_sweep_of_open_records(desk, monkeypatch):
     monkeypatch.setattr(desk.storage, "get_json", MagicMock(side_effect=OSError("disk full")))
     with pytest.raises(OSError, match="disk full"):
         expire_open_records(desk.storage, "default")
+
+
+@pytest.fixture
+def listing(desk, monkeypatch):
+    """The containment route, called with the org's own viewer token."""
+    for name in ("API_ADMIN_TOKEN", "API_AUTH_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("API_ORG_TOKENS", "acme:viewer=acme-viewer, acme2:viewer=acme2-viewer")
+
+    def get(query="", org_id="acme"):
+        headers = {"Authorization": f"Bearer {org_id}-viewer"}
+        response = desk.client.get(f"/orgs/{org_id}/containment{query}", headers=headers)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body == {"org_id": org_id, "total": len(body["containment"]), "containment": body["containment"]}
+        return body["containment"]
+
+    return get
+
+
+@pytest.fixture
+def list_tool(desk, monkeypatch):
+    monkeypatch.delenv("MCP_ORG_ID", raising=False)
+    monkeypatch.setattr("devops_mcp.server.IncidentStore", lambda: desk.agent.incident_store)
+    mcp = create_mcp_server(host="127.0.0.1", port=8090)
+
+    def call(**arguments):
+        assert "list_containment" in {tool.name for tool in asyncio.run(mcp.list_tools())}
+        result = asyncio.run(mcp.call_tool("list_containment", arguments))
+        content = result[0] if isinstance(result, tuple) else result
+        return json.loads(content[0].text)
+
+    return call
+
+
+def request_every_outcome(desk, clock):
+    """All four kinds applied, then one failed, one rejected and one pending, a minute apart."""
+    applied = []
+    for tool, inputs in (
+        ("isolate_pod", {"namespace": "default", "pod": "api-1"}),
+        ("cordon_node", {"node": "node-7"}),
+        ("disable_access_key", AWS_KEY),
+        ("block_ip", BLOCK),
+    ):
+        applied.append(desk.request(tool, org_id="acme", **inputs))
+        desk.approve(applied[-1], org_id="acme")
+        clock.now += timedelta(minutes=1)
+    failed = desk.request("cordon_node", org_id="acme", node="node-8")
+    desk.result = FAILED
+    desk.approve(failed, org_id="acme")
+    clock.now += timedelta(minutes=1)
+    rejected = desk.request("cordon_node", org_id="acme", node="node-9")
+    desk.reject(rejected, org_id="acme")
+    clock.now += timedelta(minutes=1)
+    pending = desk.request("disable_access_key", org_id="acme", **GCP_KEY)
+    return applied, [failed, rejected, pending]
+
+
+def ids(items):
+    return [item["action_id"] for item in items]
+
+
+def test_applied_containment_of_every_kind_is_listed_with_its_reverse(desk, clock, listing):
+    applied, _ = request_every_outcome(desk, clock)
+    items = listing("?status=applied")
+    assert ids(items) == ids(reversed(applied))
+    assert [item["reverse"] for item in items] == [scrub_value(request["reverse"]) for request in reversed(applied)]
+    assert {item["status"] for item in items} == {"applied"}
+
+
+def test_every_request_is_listed_newest_first_without_its_approval_reference(desk, clock, listing):
+    applied, others = request_every_outcome(desk, clock)
+    items = listing()
+    assert ids(items) == ids(reversed(applied + others))
+    assert [item["status"] for item in items] == ["pending_approval", "rejected", "failed"] + ["applied"] * 4
+    assert ids(listing("?status=pending_approval")) == ids(others[-1:])
+    for request in applied + others:
+        assert request["command"] not in json.dumps(items)
+
+
+def test_listed_block_has_the_fields_an_operator_needs_and_no_others(desk, clock, listing):
+    request = desk.request("block_ip", org_id="acme", **BLOCK)
+    clock.now += timedelta(minutes=5)
+    desk.approve(request, org_id="acme")
+    assert listing() == [{
+        "action": "block_ip",
+        "action_id": request["action_id"],
+        "incident_id": "INC-3",
+        "status": "applied",
+        "description": request["description"],
+        "target": {"provider": "aws", "cidr": "203.0.113.7/32", "resource": "acl-0abc"},
+        "reverse": request["reverse"],
+        "reverse_note": request["reverse_note"],
+        "requested_at": START.isoformat(),
+        "applied_at": clock.now.isoformat(),
+        "duration_hours": 6,
+        "expires_at": (clock.now + timedelta(hours=6)).isoformat(),
+    }]
+
+
+def test_an_org_does_not_see_the_containment_of_another(desk, listing):
+    requests = {org_id: desk.request("cordon_node", org_id=org_id, node="node-7") for org_id in ("acme", "acme2")}
+    for org_id, request in requests.items():
+        assert ids(listing(org_id=org_id)) == [request["action_id"]]
+
+
+@pytest.mark.parametrize("inputs, hidden, reverse", [
+    (AWS_KEY, AWS_KEY["key_id"], [
+        "aws iam update-access-key --user-name ci-bot --access-key-id [REDACTED_AWS_KEY] --status Active",
+        "aws iam delete-user-policy --user-name ci-bot --policy-name AgentRevokeOlderSessions",
+    ]),
+    (GCP_KEY, GCP_KEY["principal"], [
+        f"gcloud iam service-accounts keys enable {GCP_KEY['key_id']} --iam-account [REDACTED_EMAIL]",
+    ]),
+], ids=["aws", "gcp"])
+def test_reverse_of_a_disabled_key_shows_where_a_value_was_redacted(desk, listing, inputs, hidden, reverse):
+    desk.approve(desk.request("disable_access_key", org_id="acme", **inputs), org_id="acme")
+    [item] = listing("?status=applied")
+    assert item["reverse"] == reverse
+    assert hidden not in json.dumps(item)
+
+
+def test_record_stored_before_a_redaction_existed_is_listed_redacted(desk, listing):
+    secret = AWS_KEY["key_id"]
+    desk.storage.put_json("acme/logs/2026/12/INC-3/containment-disable_access_key-1.json", {
+        "action_id": "disable_access_key-1", "status": "applied", "requested_at": START.isoformat(),
+        "description": f"disable AWS key `{secret}`", "target": {"access_key_id": secret}, "reverse": [secret],
+    })
+    [item] = listing()
+    assert item["description"] == "disable AWS key `[REDACTED_AWS_KEY]`"
+    assert item["target"] == {"access_key_id": "[REDACTED_AWS_KEY]"} and item["reverse"] == ["[REDACTED_AWS_KEY]"]
+
+
+def test_unreadable_records_do_not_hide_the_others(desk, monkeypatch, listing):
+    request = desk.request("cordon_node", org_id="acme", node="node-7")
+    folder = "acme/logs/2026/12/INC-9"
+    for name, body in {
+        "0": b"{", "1": b"\xff", "2": b'[{"status": "applied"}]',
+        "3": b'{"action_id": "no-date"}', "4": b'{"action_id": "numeric-date", "requested_at": 5}',
+    }.items():
+        desk.storage.put_bytes(f"{folder}/containment-{name}.json", body)
+    list_keys = desk.storage.list_keys
+    monkeypatch.setattr(
+        desk.storage, "list_keys", lambda prefix: [f"{folder}/containment-gone.json", *list_keys(prefix)]
+    )
+    with capture_logs() as logs:
+        items = listing()
+    assert items[0]["action_id"] == request["action_id"]
+    assert sorted(ids(items[1:])) == ["no-date", "numeric-date"]
+    warned = [entry["key"] for entry in logs if entry["event"] == "containment_record_unreadable"]
+    assert warned == [f"{folder}/containment-0.json", f"{folder}/containment-1.json"]
+
+
+@pytest.mark.parametrize("method", ["list_keys", "get_json"])
+def test_storage_failure_is_not_a_shorter_list(desk, monkeypatch, listing, method):
+    desk.request("cordon_node", org_id="acme", node="node-7")
+    monkeypatch.setattr(desk.storage, method, MagicMock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        listing()
+
+
+def test_unknown_status_is_refused(desk, monkeypatch, list_tool):
+    monkeypatch.setenv("API_AUTH_DISABLED", "true")
+    assert desk.client.get("/orgs/acme/containment?status=active").status_code == 422
+    with pytest.raises(ToolError, match="Input should be 'pending_approval'"):
+        list_tool(org_id="acme", status="active")
+
+
+def test_tool_lists_applied_containment_unless_asked_for_all(desk, clock, listing, list_tool):
+    applied, _ = request_every_outcome(desk, clock)
+    active = list_tool(org_id="acme")
+    assert ids(active["containment"]) == ids(reversed(applied))
+    assert active == {"org_id": "acme", "total": 4, "containment": listing("?status=applied")}
+    assert list_tool(org_id="acme", status=None) == {"org_id": "acme", "total": 7, "containment": listing()}
+
+
+def test_tool_bound_to_an_org_refuses_another(desk, monkeypatch, list_tool):
+    request = desk.request("cordon_node", org_id="acme", node="node-7")
+    monkeypatch.setenv("MCP_ORG_ID", "acme")
+    assert ids(list_tool(status=None)["containment"]) == [request["action_id"]]
+    with pytest.raises(ToolError, match="bound to org 'acme'"):
+        list_tool(org_id="acme2")
