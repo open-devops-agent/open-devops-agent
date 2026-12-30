@@ -210,7 +210,11 @@ Every action is logged:
 ```bash
 # Via API
 curl -X POST https://agent.company.com/emergency-stop \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+  -H "Authorization: Bearer $API_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d '{"reason": "wrong rollbacks in prod"}'
+
+# Resume
+curl -X DELETE https://agent.company.com/emergency-stop -H "Authorization: Bearer $API_ADMIN_TOKEN"
 
 # Via environment variable
 export AGENT_EMERGENCY_STOP=true

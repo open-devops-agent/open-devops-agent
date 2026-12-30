@@ -81,7 +81,7 @@ THREAT_FINDINGS = Counter(
 )
 EMERGENCY_STOP = Gauge(
     "devops_agent_emergency_stop",
-    "1 while AGENT_EMERGENCY_STOP is active.",
+    "1 while the whole platform is stopped (AGENT_EMERGENCY_STOP or the global stop).",
     registry=REGISTRY,
 )
 

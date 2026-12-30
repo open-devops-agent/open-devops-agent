@@ -125,6 +125,17 @@ def resolve_access(
     raise _unauthorized("Invalid token")
 
 
+def require_platform_admin(authorization: Optional[str]) -> str:
+    """Allow only ``API_ADMIN_TOKEN``: a token of one org, admin or not, gets 403."""
+    # No org token can name the empty org, so one that is known is refused there.
+    try:
+        return require_org_access("", authorization, min_role="admin")
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="Requires the platform admin token") from None
+        raise
+
+
 def require_org_access(
     org_id: str,
     authorization: Optional[str],

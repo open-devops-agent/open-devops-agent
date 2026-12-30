@@ -379,7 +379,11 @@ validation_checks:
 ```bash
 # Stop all agent operations immediately
 curl -X POST https://agent.company.com/emergency-stop \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+  -H "Authorization: Bearer $API_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d '{"reason": "wrong rollbacks in prod"}'
+
+# Resume
+curl -X DELETE https://agent.company.com/emergency-stop -H "Authorization: Bearer $API_ADMIN_TOKEN"
 
 # Or set environment variable
 AGENT_EMERGENCY_STOP=true
