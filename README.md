@@ -329,7 +329,7 @@ Copy [mcp-config.example.json](https://github.com/open-devops-agent/open-devops-
 
 Alerts and notifications go to **their** Slack. API calls use **their** tokens. You do not need to host org secrets on the platform.
 
-### MCP tools (70 total)
+### MCP tools (71 total)
 
 **DevOps actions** (same as the built-in agent): `get_k8s_context`, `run_kubectl`, `get_github_logs`, `sync_argocd_app`, `helm_rollback`, `get_cloud_resource`, and more.
 
@@ -342,6 +342,7 @@ Alerts and notifications go to **their** Slack. API calls use **their** tokens. 
 | `enqueue_incident` | Queue an incident for the background worker |
 | `diagnose_incident` | Run the full Claude agent loop with the org's Anthropic key |
 | `get_incident_audit` | Fetch org-scoped audit history |
+| `get_incident_docs` | Read an incident's postmortem, runbook and KB article |
 | `list_containment` | List active isolations, cordons, disabled keys and IP blocks with their reverse commands |
 | `list_org_docs` / `get_org_doc` | Read runbooks and policies |
 
@@ -425,6 +426,10 @@ incident's logs at `logs/<year>/<month>/<incident_id>/` in your storage backend
 2. **`runbook.md`**: symptoms, required access, investigation commands, fix commands,
    verification checklist and rollback hint, for the next time the alert fires
 3. **`kb.md`**: a short cause-and-fix article with tags
+
+Read them with `GET /orgs/{org}/incidents/{incident_id}/docs`
+([API reference](docs/API_REFERENCE.md#incident-documents)) or the MCP tool `get_incident_docs`.
+With `PUBLIC_BASE_URL` set, the Slack resolution message links the postmortem.
 
 Code-review runs are not documented. The files are never written into your org's knowledge
 docs, because a diagnosis can quote attacker-controlled log text and the agent reads those docs back.
@@ -649,6 +654,8 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://localhost:8000/audit?org_id=a
 | `GET` | `/orgs/{org}/config/audit` | Credential change history (keys only) |
 | `GET` | `/orgs/{org}/config/status` | Which credentials are configured |
 | `GET` | `/orgs/{org}/containment` | Containment requests with their reverse commands (`?status=applied` = active) |
+| `GET` | `/orgs/{org}/incidents/{incident_id}/docs` | List an incident's postmortem, runbook and KB article |
+| `GET` | `/orgs/{org}/incidents/{incident_id}/docs/{name}` | Read one of them as markdown |
 | `POST` | `/orgs/{org}/docs` | Upload runbooks & policies |
 | `GET` | `/orgs/{org}/docs` | List org documentation |
 | `POST` | `/webhook/manual` | Manually queue an incident |

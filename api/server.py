@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
@@ -138,17 +139,27 @@ async def process_incident(entry: dict):
         await _process_incident_with_org_creds(entry, incident_id, org_id, context, started_at)
 
 
-def _save_incident_docs(org_id: str, incident_id: str, context: dict, result: dict) -> None:
-    """Write postmortem/runbook/KB markdown next to the incident's logs (AUTO_DOCUMENTATION)."""
+def _save_incident_docs(org_id: str, incident_id: str, context: dict, result: dict) -> bool:
+    """Write postmortem/runbook/KB markdown next to the incident's logs (AUTO_DOCUMENTATION); True if written."""
     if os.getenv("AUTO_DOCUMENTATION", "true").lower() != "true":
-        return
+        return False
     if (result.get("issue_type") or context.get("type")) == "code_review":
-        return
+        return False
     try:
         for filename, markdown in render_incident_docs(incident_id, context, result).items():
             incident_store.save_document(org_id, incident_id, filename, markdown)
     except Exception as exc:  # documentation must never fail the incident
         log.warning("incident_docs_failed", id=incident_id, error=str(exc))
+        return False
+    return True
+
+
+def _postmortem_url(org_id: str, incident_id: str) -> Optional[str]:
+    """Where this API serves the incident's postmortem, or None without PUBLIC_BASE_URL."""
+    base = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if not base:
+        return None
+    return f"{base}/orgs/{quote(org_id, safe='')}/incidents/{quote(incident_id, safe='')}/docs/postmortem.md"
 
 
 def _org_auto_apply(org_id: str) -> Optional[dict]:
@@ -205,9 +216,11 @@ async def _process_incident_with_org_creds(
         })
         incident_store.save_audit(org_id, incident_id, audit_entry)
         incident_queue.mark_completed(org_id, incident_id, result)
-        _save_incident_docs(org_id, incident_id, context, result)
+        documented = _save_incident_docs(org_id, incident_id, context, result)
 
-        await notifier.send_resolution(incident_id, result)
+        await notifier.send_resolution(
+            incident_id, result, postmortem_url=_postmortem_url(org_id, incident_id) if documented else None
+        )
         log.info(
             "Incident handled",
             id=incident_id,
@@ -844,6 +857,29 @@ async def list_containment(
     require_org_access(org_id, authorization, min_role="viewer")
     records = containment_records(incident_store.storage, org_id, status)
     return {"org_id": org_id, "total": len(records), "containment": records}
+
+
+@app.get("/orgs/{org_id}/incidents/{incident_id:path}/docs")
+async def list_incident_docs(org_id: str, incident_id: str, authorization: Optional[str] = Header(None)):
+    """List the documents written for a completed incident: postmortem, runbook and KB article."""
+    require_org_access(org_id, authorization, min_role="viewer")
+    documents = incident_store.list_documents(org_id, incident_id)
+    if not documents:
+        raise HTTPException(status_code=404, detail="No documents found for this incident")
+    return {"org_id": org_id, "incident_id": incident_id, "docs": sorted(documents)}
+
+
+@app.get("/orgs/{org_id}/incidents/{incident_id:path}/docs/{name}")
+async def get_incident_doc(
+    org_id: str, incident_id: str, name: str, authorization: Optional[str] = Header(None)
+):
+    """One document of an incident, as markdown."""
+    require_org_access(org_id, authorization, min_role="viewer")
+    content = incident_store.get_document(org_id, incident_id, name)
+    if content is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    # The text can quote attacker-controlled log lines: a browser must not guess that it is HTML.
+    return Response(content, media_type="text/markdown", headers={"X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/orgs/{org_id}/docs")

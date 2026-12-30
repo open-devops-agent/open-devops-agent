@@ -21,6 +21,8 @@ ROUTES = [
     ("PUT", "/orgs/{org}/config", {"credentials": {"GITLAB_TOKEN": "glpat-x"}}),
     ("GET", "/orgs/{org}/config/status", None),
     ("GET", "/orgs/{org}/containment", None),
+    ("GET", "/orgs/{org}/incidents/INC-1/docs", None),
+    ("GET", "/orgs/{org}/incidents/INC-1/docs/postmortem.md", None),
     ("POST", "/orgs/{org}/docs", {"path": "runbooks/a.md", "content": "# A"}),
     ("GET", "/orgs/{org}/docs", None),
     ("GET", "/orgs/{org}/docs/runbooks/a.md", None),

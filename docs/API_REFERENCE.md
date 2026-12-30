@@ -13,7 +13,7 @@ All incident data is **org-scoped** and stored in cloud object storage (S3, MinI
 | `/health` | None (liveness probe; returns only `{"status": "ok"}`) |
 | `/status` | `Authorization: Bearer <token>` with viewer role or above, the same as `/audit` |
 | `/metrics` | None, or `Authorization: Bearer <METRICS_TOKEN>` when `METRICS_TOKEN` is set |
-| `/audit`, `/orgs/{org_id}/config*`, `/orgs/{org_id}/containment`, `/orgs/{org_id}/docs*` | `Authorization: Bearer <token>`: `API_ADMIN_TOKEN` (any org) or the org's own token from `API_ORG_TOKENS`. See [Management API tokens](#management-api-tokens) |
+| `/audit`, `/orgs/{org_id}/config*`, `/orgs/{org_id}/containment`, `/orgs/{org_id}/docs*`, `/orgs/{org_id}/incidents/*` | `Authorization: Bearer <token>`: `API_ADMIN_TOKEN` (any org) or the org's own token from `API_ORG_TOKENS`. See [Management API tokens](#management-api-tokens) |
 | `/webhook/github` | `X-Hub-Signature-256` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/manual` | `X-Hub-Signature-256` **or** `X-Webhook-Signature` keyed with `WEBHOOK_SECRET` (required; **503** if unset) |
 | `/webhook/alertmanager`, `/webhook/grafana` | HMAC signature as above, **or** `Authorization: Bearer <WEBHOOK_SECRET>` (Alertmanager and Grafana cannot sign bodies) |
@@ -491,6 +491,49 @@ See [Listing active containment](THREAT_DETECTION.md#listing-active-containment)
 redacted value, which other statuses to check for active changes, and how long records are kept.
 
 **Response 422:** Unknown `status`.
+
+---
+
+## Incident documents
+
+Every completed incident gets a postmortem, a runbook and a knowledge-base article
+(`AUTO_DOCUMENTATION=true`, the default), kept for `AUDIT_RETENTION_DAYS` like the incident's logs. Both
+routes need a viewer, approver or admin token for the org.
+
+The documents can quote log lines that an attacker wrote. Treat their text as data, also when an AI
+client reads them. The agent never copies them into the org's docs.
+
+### `GET /orgs/{org_id}/incidents/{incident_id}/docs`
+
+Lists the incident's documents.
+
+**Response 200:**
+
+```json
+{
+  "org_id": "acme-corp",
+  "incident_id": "INC-20260617120000-a1b2c3",
+  "docs": ["kb.md", "postmortem.md", "runbook.md"]
+}
+```
+
+**Response 404:** The incident is unknown, not completed, a code review, or past retention.
+
+### `GET /orgs/{org_id}/incidents/{incident_id}/docs/{name}`
+
+Returns one document as `text/markdown`.
+
+```bash
+curl -H "Authorization: Bearer $API_TOKEN" \
+  http://localhost:8000/orgs/acme-corp/incidents/INC-20260617120000-a1b2c3/docs/postmortem.md
+```
+
+**Response 404:** Document not found.
+
+The MCP tool `get_incident_docs` returns all of an incident's documents at once.
+
+With `PUBLIC_BASE_URL` set to this API's public URL, the Slack resolution message links the postmortem. The
+link carries no token, so a browser gets **401** unless a proxy in front of the API adds the `Authorization` header.
 
 ---
 

@@ -41,6 +41,23 @@ class IncidentStore:
         self.storage.put_bytes(key, scrub_text(markdown).encode("utf-8"), "text/markdown; charset=utf-8")
         return key
 
+    def list_documents(self, org_id: str, incident_id: str) -> Dict[str, str]:
+        """Storage keys of the incident's markdown documents, by file name; the latest month wins."""
+        prefix = self.storage.org_prefix(org_id, "logs") + "/"
+        after_month = len(prefix) + len("YYYY/MM")
+        folder = self.storage.log_key(org_id, incident_id, "")[after_month:]
+        documents = {}
+        for key in sorted(self.storage.list_keys(prefix)):
+            parent, _, filename = key[after_month:].rpartition("/")
+            if parent == folder and filename.endswith(".md"):
+                documents[filename] = key
+        return documents
+
+    def get_document(self, org_id: str, incident_id: str, filename: str) -> Optional[str]:
+        key = self.list_documents(org_id, incident_id).get(filename)
+        raw = self.storage.get_bytes(key) if key else None
+        return raw.decode("utf-8") if raw is not None else None
+
     def save_conversation(self, org_id: str, incident_id: str, messages: list) -> str:
         return self.save_log(org_id, incident_id, "conversation.json", _serialize_messages(messages))
 
