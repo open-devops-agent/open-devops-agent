@@ -350,7 +350,8 @@ async def _caller_texts(slack, monkeypatch, call, value):
 
 async def _caller_runs(slack, monkeypatch, call, value):
     texts = await _caller_texts(slack, monkeypatch, call, value)
-    return [long_runs(text) for text in texts if text != BACKTICK_NOTE]
+    # A request without buttons has the note in place of the expiry line.
+    return [long_runs(text) for text in texts if text != BACKTICK_NOTE and not text.startswith("⌛ Expires at")]
 
 
 @pytest.mark.asyncio

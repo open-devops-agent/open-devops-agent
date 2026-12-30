@@ -830,7 +830,7 @@ nothing, with one exception below. The approver who clicks is told who rejected 
 says if an unexpired approval was already used or could not be cancelled. A new request for the same
 command is not affected. If a cancelled request's rejection details can't be saved or read, a later
 click can be answered as approved, but still runs nothing. A button that holds the command itself
-(Kubernetes rollback, Helm, ArgoCD, some `notify_slack` requests) can be approved for 7 days after its
+(Kubernetes rollback, Helm, some `notify_slack` requests) can be approved for 7 days after its
 message was sent. A later Approve click runs nothing, gets a "too old to approve" reply and is stored as
 `expired`. Only after those 7 days does the daily retention pass delete the decision kept for that
 message, whatever `AUDIT_RETENTION_DAYS` is. In an outage, Approve on such a button runs nothing and

@@ -6,6 +6,7 @@ import os
 from typing import Optional
 
 from collectors.argocd import ArgoCDCollector
+from services.approval_store import CommandApprovalStore
 from tools.notify import neutralise_backticks, slack_truncate
 import structlog
 
@@ -42,12 +43,16 @@ class ArgoCDTools:
         # Safety check: always dry_run first unless explicitly disabled
         if not dry_run and not auto_apply:
             if notifier:
+                reference = CommandApprovalStore().retain(
+                    f"ArgoCD sync of {app_name}, prune: {prune}",
+                    operation={"argocd": "sync", "app_name": app_name, "prune": prune},
+                )
                 await notifier.send_message(
                     f"⚠️ ArgoCD sync for `{neutralise_backticks(app_name)}` requires approval.\n"
                     f"Prune: {neutralise_backticks(prune)}",
                     severity="warning",
                     requires_approval=True,
-                    approval_command=f"argocd_sync:{app_name}:{prune}"
+                    approval_command=reference,
                 )
             return {
                 "blocked": True,
@@ -89,12 +94,16 @@ class ArgoCDTools:
 
         if not auto_apply:
             if notifier:
+                reference = CommandApprovalStore().retain(
+                    f"ArgoCD rollback of {app_name} to revision {revision}",
+                    operation={"argocd": "rollback", "app_name": app_name, "revision": revision},
+                )
                 await notifier.send_message(
                     f"⚠️ ArgoCD rollback for `{neutralise_backticks(app_name)}` "
                     f"to revision `{neutralise_backticks(slack_truncate(revision, 8))}` requires approval.",
                     severity="warning",
                     requires_approval=True,
-                    approval_command=f"argocd_rollback:{app_name}:{revision}"
+                    approval_command=reference,
                 )
             return {
                 "blocked": True,
@@ -106,6 +115,23 @@ class ArgoCDTools:
 
         result = await self.collector.rollback_app(app_name, revision)
         return result
+
+    async def run_approved(self, operation: dict) -> dict:
+        """Run an operation approved in Slack; the result has the fields of an executed command."""
+        app_name = operation["app_name"]
+        if operation["argocd"] == "sync":
+            result = await self.sync_application(
+                app_name, prune=operation["prune"], dry_run=False, auto_apply=True
+            )
+        else:
+            result = await self.rollback_application(app_name, revision=operation["revision"], auto_apply=True)
+        # A rollback whose sync failed reports that only in its nested result.
+        failed = next((r for r in (result, result.get("sync_result") or {}) if r.get("error")), None)
+        return {
+            "success": failed is None,
+            "stdout": "" if failed else result.get("message", ""),
+            "stderr": "\n".join(str(failed[k]) for k in ("error", "detail") if failed.get(k)) if failed else "",
+        }
 
     async def get_application_status(self, app_name: str) -> dict:
         """Get detailed status of an ArgoCD application."""
