@@ -3,11 +3,29 @@ Kubernetes Context Collector
 Gathers pod logs, events, describe output, and resource metrics.
 """
 import os
+from datetime import datetime, timezone
 from typing import Optional
 
 import structlog
 
 log = structlog.get_logger()
+
+_NO_TIME = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _event_time(event) -> datetime:
+    """When an event last happened. Newer events often leave ``last_timestamp`` unset
+    and carry ``event_time`` instead; mixing None/str with datetime broke the sort."""
+    metadata = getattr(event, "metadata", None)
+    for value in (
+        getattr(event, "last_timestamp", None),
+        getattr(event, "event_time", None),
+        getattr(event, "first_timestamp", None),
+        getattr(metadata, "creation_timestamp", None),
+    ):
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return _NO_TIME
 
 
 class K8sCollector:
@@ -97,7 +115,7 @@ class K8sCollector:
                     "object": f"{e.involved_object.kind}/{e.involved_object.name}",
                     "count": e.count,
                 }
-                for e in sorted(events.items, key=lambda x: x.last_timestamp or "", reverse=True)[:20]
+                for e in sorted(events.items, key=_event_time, reverse=True)[:20]
             ]
 
         except Exception as e:
